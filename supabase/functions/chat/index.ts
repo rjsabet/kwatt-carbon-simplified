@@ -1,14 +1,24 @@
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import {
     BedrockRuntimeClient,
-    InvokeModelCommand,
-    InvokeModelWithResponseStreamCommand,
+    ConverseStreamCommand,
 } from 'npm:@aws-sdk/client-bedrock-runtime'
 import { FetchHttpHandler } from 'npm:@aws-sdk/fetch-http-handler'
 
 const corsHeaders = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+}
+
+// Helper to convert base64 string to Uint8Array
+function base64ToUint8Array(base64: string): Uint8Array {
+    const binaryString = atob(base64);
+    const len = binaryString.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+    }
+    return bytes;
 }
 
 Deno.serve(async (req) => {
@@ -40,7 +50,7 @@ Deno.serve(async (req) => {
             return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: corsHeaders });
         }
 
-        const { messages, projectId, files } = await req.json()
+        const { messages, projectId, files, model, image } = await req.json()
 
         // 2. Initialize Bedrock
         const region = Deno.env.get('AWS_REGION') ?? 'us-east-1';
@@ -66,10 +76,9 @@ Deno.serve(async (req) => {
             ).join("\n");
         }
 
-        const systemPrompt = `
+        const systemPromptText = `
 You are an expert React Developer building an application.
 Your goal is to generate React components and code based on the user's request.
-Refuse to generate anything that uses emojis, gradients, or shadows. Keep the design "Technical/Flat".
 Always return the full code for the file you are modifying.
 Format your response as:
 [FILE: /src/App.jsx]
@@ -97,62 +106,120 @@ Always include any npm package your code imports. Do not assume packages are pre
 CONTEXT AWARENESS:
 You have access to the current state of the project files below.
 If the user asks to "change the button color" or "fix the bug", look at the provided files to understand what to change.
-Return the FULL CONTENT of any file you modify, not just the diff.
+Only return the FULL CONTENT of any file you modify, not just the diff.
 
 ${fileContext}
-`
+`;
 
-        // 4. Invoke Bedrock with Qwen
-        // Qwen on Bedrock usually accepts the standard "messages" payload via Converse API or specific invoke body.
-        // We'll use the generic body format for Qwen/Llama models on Bedrock.
+        const system = [{ text: systemPromptText }];
 
-        const output = await client.send(new InvokeModelWithResponseStreamCommand({
-            modelId: "qwen.qwen3-next-80b-a3b",
-            contentType: "application/json",
-            accept: "application/json",
-            body: JSON.stringify({
-                messages: [
-                    { role: "system", content: systemPrompt },
-                    ...messages
-                ],
-                max_tokens: 4000,
+        // 4. Format Messages for Converse API
+        const modelId = model || "qwen.qwen3-next-80b-a3b";
+
+        const formattedMessages = messages.map((msg: any) => {
+            // Check if this is a system message in the history (not supported in messages array for Converse)
+            if (msg.role === 'system') return null;
+
+            const content = [];
+
+            // Add text content if present
+            if (msg.content) {
+                // If content is array (from previous multimodal messages), handle it or extract text
+                if (Array.isArray(msg.content)) {
+                    // Assuming previous system logic might have stored it as array? 
+                    // Or if we are round-tripping. For now assume it's string from DB.
+                    // If it IS array, we should pass it through if it matches schema?
+                    // Safe bet: extract text. 
+                    // BUT Supabase DB messages usually store content as text.
+                    // If we stored JSON in text column, we might need to parse. 
+                    // For now assume string.
+                    content.push({ text: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content) });
+                } else {
+                    content.push({ text: msg.content });
+                }
+            }
+
+            // Add image content if present (User only)
+            if (msg.image && msg.role === 'user') {
+                try {
+                    // Expecting data:image/format;base64,DATA
+                    const match = msg.image.match(/^data:image\/(\w+);base64,(.+)$/);
+                    if (match) {
+                        const formatStr = match[1].toLowerCase();
+                        const base64Data = match[2];
+
+                        // Bedrock supports: png | jpeg | gif | webp. Map 'jpg' to 'jpeg'
+                        // Note: 'svg' not supported by Bedrock usually.
+                        const format = formatStr === 'jpg' ? 'jpeg' : formatStr;
+
+                        content.push({
+                            image: {
+                                format: format as any, // Cast to any to satisfy TS enum if needed
+                                source: {
+                                    bytes: base64ToUint8Array(base64Data)
+                                }
+                            }
+                        });
+                    }
+                } catch (e) {
+                    console.error("Error processing image:", e);
+                    // Fallback or ignore image on error
+                }
+            }
+
+            // If content is empty (e.g. message with only image but parsing failed, or empty text), add placeholder
+            if (content.length === 0) {
+                content.push({ text: "..." });
+            }
+
+            return {
+                role: msg.role === 'user' ? 'user' : 'assistant',
+                content: content
+            };
+        }).filter(Boolean); // Remote null system messages
+
+        // 5. Send ConverseStreamCommand
+        const command = new ConverseStreamCommand({
+            modelId,
+            messages: formattedMessages,
+            system,
+            inferenceConfig: {
+                maxTokens: 4000,
                 temperature: 0.7,
-                top_p: 0.9,
-            })
-        }));
+                topP: 0.9,
+            }
+        });
 
-        // 5. Stream Response
+        const output = await client.send(command);
+
+        // 6. Stream Response
         const stream = new ReadableStream({
             async start(controller) {
                 const encoder = new TextEncoder();
-                for await (const event of output.body) {
-                    if (event.chunk) {
-                        try {
-                            const chunk = JSON.parse(new TextDecoder().decode(event.chunk.bytes));
-                            // Qwen/Bedrock chunk format: { generation: "text", ... } or { delta: { content: "text" } }
-                            // We need to parse safely based on model response.
-                            // For generic Qwen on Bedrock, it often follows the 'content' or 'generation' key.
-                            // Let's assume standard Qwen output structure or check keys.
+                let totalInputTokens = 0;
+                let totalOutputTokens = 0;
 
-                            // NOTE: If this specific model returns a different chunk structure, we might see "[object Object]".
-                            // We'll try to extract the text.
-                            let text = "";
-                            if (chunk.choices && chunk.choices[0].delta && chunk.choices[0].delta.content) {
-                                text = chunk.choices[0].delta.content;
-                            } else if (chunk.generation) {
-                                text = chunk.generation;
-                            } else if (chunk.content) {
-                                text = chunk.content;
-                            }
-
+                if (output.stream) {
+                    for await (const event of output.stream) {
+                        if (event.contentBlockDelta) {
+                            const text = event.contentBlockDelta.delta?.text;
                             if (text) {
                                 controller.enqueue(encoder.encode(text));
                             }
-                        } catch (e) {
-                            console.error("Error parsing chunk:", e);
+                        }
+                        if (event.metadata) {
+                            if (event.metadata.usage) {
+                                totalInputTokens = event.metadata.usage.inputTokens || 0;
+                                totalOutputTokens = event.metadata.usage.outputTokens || 0;
+                            }
                         }
                     }
                 }
+
+                // Append token metadata at end of stream
+                const tokenMeta = `\n[TOKEN_META]{"input":${totalInputTokens},"output":${totalOutputTokens}}[/TOKEN_META]`;
+                controller.enqueue(encoder.encode(tokenMeta));
+
                 controller.close();
             }
         });

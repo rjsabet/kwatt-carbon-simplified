@@ -1,10 +1,13 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone } from 'lucide-react';
+import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle } from 'lucide-react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../components/AuthProvider';
 import { SandpackProvider, SandpackLayout, SandpackPreview } from "@codesandbox/sandpack-react";
+import { scanForInjection, getWarningMessage } from '../lib/promptInjectionScanner';
+import { CollapsibleCodeBlock } from '../components/CollapsibleCodeBlock';
+import { useTokenUsage } from '../hooks/useTokenUsage';
 
 export function Editor() {
     const { id } = useParams();
@@ -25,6 +28,16 @@ export function Editor() {
     const [messages, setMessages] = useState([
         { role: 'assistant', content: 'System initialized. Ready to build. describe your project requirements.' }
     ]);
+    const [securityWarning, setSecurityWarning] = useState(null);
+    const [isStreaming, setIsStreaming] = useState(false);
+    const [fileOperations, setFileOperations] = useState({}); // { path: isNewFile }
+
+    // Token usage tracking
+    const { recordUsage } = useTokenUsage();
+
+    // Image support
+    const [attachedImage, setAttachedImage] = useState(null);
+    const [projectModel, setProjectModel] = useState('qwen.qwen3-next-80b-a3b');
 
     // Fetch initial state
     useEffect(() => {
@@ -129,10 +142,39 @@ export default function App() {
 
 
     const handleSend = async () => {
-        if (!input.trim()) return;
-        const userMsg = { role: 'user', content: input };
+        if (!input.trim() && !attachedImage) return;
+
+        // Security: Scan user input for prompt injection
+        const inputScan = scanForInjection(input);
+        if (!inputScan.isClean) {
+            const warning = getWarningMessage(inputScan.threats);
+            setSecurityWarning(warning);
+            setMessages(prev => [...prev, {
+                role: 'system',
+                content: `Security Warning: ${warning} Your message was blocked.`
+            }]);
+            return;
+        }
+        setSecurityWarning(null);
+
+        // Determine model - switch to vision model if image attached
+        let modelToUse = projectModel;
+        if (attachedImage) {
+            modelToUse = 'qwen.qwen3-vl-235b-a22b';
+            // Persist model switch for this project
+            setProjectModel(modelToUse);
+        }
+
+        // Build user message with optional image
+        const userMsg = {
+            role: 'user',
+            content: input,
+            ...(attachedImage && { image: attachedImage.base64 })
+        };
+
         setMessages(prev => [...prev, userMsg]);
         setInput('');
+        setAttachedImage(null); // Clear image after send
 
         // Create placeholder for assistant
         setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
@@ -158,7 +200,9 @@ export default function App() {
                 body: JSON.stringify({
                     messages: [...messages, userMsg],
                     projectId: id,
-                    files: files.map(f => ({ path: f.path, content: f.content })) // Pass current file state
+                    files: files.map(f => ({ path: f.path, content: f.content })),
+                    model: modelToUse,
+                    image: attachedImage?.base64
                 })
             });
 
@@ -171,6 +215,10 @@ export default function App() {
             const reader = response.body.getReader();
             const decoder = new TextDecoder();
             let buffer = '';
+
+            // Start streaming state
+            setIsStreaming(true);
+            setFileOperations({});
 
             while (true) {
                 const { done, value } = await reader.read();
@@ -205,6 +253,22 @@ export default function App() {
                 }
             }
 
+            // End streaming state
+            setIsStreaming(false);
+
+            // Parse and record token usage
+            const tokenMetaMatch = buffer.match(/\[TOKEN_META\](.*?)\[\/TOKEN_META\]/);
+            if (tokenMetaMatch) {
+                try {
+                    const tokenData = JSON.parse(tokenMetaMatch[1]);
+                    recordUsage(tokenData.input || 0, tokenData.output || 0, id, modelToUse);
+                } catch (e) {
+                    console.error('Error parsing token metadata:', e);
+                }
+                // Remove token metadata from buffer before saving
+                buffer = buffer.replace(/\n?\[TOKEN_META\].*?\[\/TOKEN_META\]/, '');
+            }
+
             // Final Save to DB (after stream completes)
             // In a real robust app, we'd save each file update as it comes or batch them.
             // Use callback to get latest files state (avoids stale closure)
@@ -213,7 +277,7 @@ export default function App() {
                 return currentFiles;
             });
 
-            // Save Assistant Message
+            // Save Assistant Message (without token metadata)
             await supabase.from('messages').insert({
                 project_id: id,
                 role: 'assistant',
@@ -222,6 +286,7 @@ export default function App() {
 
         } catch (err) {
             console.error(err);
+            setIsStreaming(false);
             setMessages(prev => [...prev, { role: 'system', content: 'Error connecting to AI Agent. ' + err.message }]);
         }
     };
@@ -229,6 +294,11 @@ export default function App() {
     const updateFile = (path, content) => {
         setFiles(prev => {
             const idx = prev.findIndex(f => f.path === path);
+            const isNewFile = idx < 0;
+
+            // Track file operation for UI
+            setFileOperations(ops => ({ ...ops, [path]: isNewFile }));
+
             if (idx >= 0) {
                 const newFiles = [...prev];
                 newFiles[idx] = { ...newFiles[idx], content };
@@ -267,15 +337,8 @@ export default function App() {
         } catch (e) { console.error(e); }
     };
 
-    // Helper to prettier chat messages (User Request 3 & 14)
-    const formatMessage = (content) => {
-        // We want to hide [FILE: ...] ... [END] blocks or rendering them nicely.
-        // Let's replace the whole block with specific UI or just hide the markers if we want to show code.
-        // The user asked to "hide the ... labels while the agent still sees them".
-        // This implies we should maybe show a "Updated file: path" placeholder or just clean code.
-        // For now, let's just strip the [FILE] and [END] tags to show clean code, or render a pill "Updated: X".
-
-        // Strategy: Split by regex and render parts.
+    // Helper to format chat messages with collapsible code blocks
+    const formatMessage = (content, msgIndex) => {
         const parts = [];
         let lastIndex = 0;
         const fileRegex = /\[FILE:\s*(.*?)\]([\s\S]*?)\[END\]/g;
@@ -284,19 +347,23 @@ export default function App() {
         while ((match = fileRegex.exec(content)) !== null) {
             // Text before match
             if (match.index > lastIndex) {
-                parts.push(<span key={lastIndex}>{content.substring(lastIndex, match.index)}</span>);
+                parts.push(<span key={`text-${lastIndex}`}>{content.substring(lastIndex, match.index)}</span>);
             }
-            // The Match
-            const path = match[1];
-            // const code = match[2]; 
-            // We can optionally show the code or just a summary. 
-            // "Prettify" -> usually means syntax highlight or just a nice card. 
-            // Let's render a simple "File Updated: path" badge for now to reduce noise, as the preview shows the result.
+
+            // Extract file info
+            const path = match[1].trim();
+            const code = match[2].trim();
+            const isNewFile = fileOperations[path] ?? false;
+
+            // Render CollapsibleCodeBlock
             parts.push(
-                <div key={match.index} style={{ background: '#222', border: '1px solid #444', borderRadius: '4px', padding: '0.5rem', margin: '0.5rem 0', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--accent-primary)' }}></div>
-                    <span>Updated File: <span style={{ fontFamily: 'monospace', color: '#fff' }}>{path}</span></span>
-                </div>
+                <CollapsibleCodeBlock
+                    key={`file-${match.index}`}
+                    path={path}
+                    code={code}
+                    isStreaming={isStreaming}
+                    isNewFile={isNewFile}
+                />
             );
 
             lastIndex = fileRegex.lastIndex;
@@ -311,15 +378,17 @@ export default function App() {
     };
 
     return (
-        <div style={{ display: 'flex', height: '100vh', overflow: 'hidden' }}>
+        <div style={{ display: 'flex', height: '100%', overflow: 'hidden' }}>
 
             {/* LEFT PANEL: CHAT & FILES */}
             <div style={{
                 width: '400px',
+                height: '100%',
                 display: 'flex',
                 flexDirection: 'column',
                 borderRight: '1px solid var(--border-primary)',
-                background: 'var(--bg-secondary)'
+                background: 'var(--bg-secondary)',
+                overflow: 'hidden'
             }}>
                 {/* Header */}
                 <div style={{ padding: '1rem', borderBottom: '1px solid var(--border-primary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -348,7 +417,7 @@ export default function App() {
                 </div>
 
                 {/* Messages Area */}
-                <div style={{ flex: 1, padding: '1rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                <div style={{ flex: 1, minHeight: 0, padding: '1rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                     {messages.map((msg, idx) => (
                         <div key={idx} style={{
                             alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
@@ -364,15 +433,131 @@ export default function App() {
                     ))}
                 </div>
 
+                {/* Security Warning Banner */}
+                {securityWarning && (
+                    <div style={{
+                        padding: '0.75rem 1rem',
+                        background: 'rgba(255, 68, 68, 0.1)',
+                        borderTop: '1px solid #ff4444',
+                        color: '#ff6666',
+                        fontSize: '0.8rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '0.5rem'
+                    }}>
+                        <AlertTriangle size={16} />
+                        <span style={{ flex: 1 }}>{securityWarning}</span>
+                        <button
+                            onClick={() => setSecurityWarning(null)}
+                            style={{
+                                background: 'transparent',
+                                border: 'none',
+                                color: '#ff6666',
+                                cursor: 'pointer',
+                                padding: '0.25rem',
+                                fontSize: '0.75rem'
+                            }}
+                        >
+                            Dismiss
+                        </button>
+                    </div>
+                )}
+
                 {/* Input Area */}
-                <div style={{ padding: '1rem', borderTop: '1px solid var(--border-primary)' }}>
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <div style={{
+                    padding: '1rem',
+                    borderTop: '1px solid var(--border-primary)',
+                    flexShrink: 0,
+                    background: 'var(--bg-secondary)'
+                }}>
+                    {/* Image Preview (only when image attached) */}
+                    {attachedImage && (
+                        <div style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.5rem',
+                            padding: '0.5rem',
+                            background: 'var(--bg-tertiary)',
+                            marginBottom: '0.5rem',
+                            border: '1px solid var(--border-primary)'
+                        }}>
+                            <img
+                                src={attachedImage.base64}
+                                alt="Preview"
+                                style={{ width: '40px', height: '40px', objectFit: 'cover' }}
+                            />
+                            <span style={{
+                                fontSize: '0.75rem',
+                                color: 'var(--text-secondary)',
+                                flex: 1,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap'
+                            }}>
+                                {attachedImage.name}
+                            </span>
+                            <button
+                                onClick={() => setAttachedImage(null)}
+                                style={{
+                                    background: 'transparent',
+                                    border: 'none',
+                                    color: 'var(--text-muted)',
+                                    cursor: 'pointer',
+                                    padding: '0.25rem'
+                                }}
+                            >
+                                ✕
+                            </button>
+                        </div>
+                    )}
+
+                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                        {/* Image Upload Button */}
+                        {!attachedImage && (
+                            <label style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                padding: '0.5rem',
+                                color: 'var(--text-muted)',
+                                cursor: 'pointer'
+                            }}>
+                                <input
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={(e) => {
+                                        const file = e.target.files?.[0];
+                                        if (file && file.type.startsWith('image/')) {
+                                            const reader = new FileReader();
+                                            reader.onload = (ev) => {
+                                                setAttachedImage({
+                                                    base64: ev.target.result,
+                                                    name: file.name,
+                                                    type: file.type,
+                                                    size: file.size
+                                                });
+                                            };
+                                            reader.readAsDataURL(file);
+                                        }
+                                        e.target.value = '';
+                                    }}
+                                    style={{ display: 'none' }}
+                                />
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                                    <circle cx="8.5" cy="8.5" r="1.5" />
+                                    <polyline points="21 15 16 10 5 21" />
+                                </svg>
+                            </label>
+                        )}
+
                         <input
                             className="input"
-                            placeholder="Enter instructions..."
+                            placeholder={attachedImage ? "Describe what you want to do with this image..." : "Enter instructions..."}
                             value={input}
                             onChange={(e) => setInput(e.target.value)}
                             onKeyDown={(e) => e.key === 'Enter' && handleSend()}
+                            style={{ flex: 1 }}
                         />
                         <button className="btn btn-primary" onClick={handleSend} style={{ padding: '0 0.8rem' }}>
                             <Send size={18} />

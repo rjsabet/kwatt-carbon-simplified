@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Terminal, LogOut, User } from 'lucide-react';
 import { useAuth } from './AuthProvider';
 import { useNavigate } from 'react-router-dom';
+import { TokenUsageBar } from './TokenUsageBar';
 
 export function TopBar() {
     const { session, signOut } = useAuth();
@@ -90,13 +91,14 @@ export function TopBar() {
                             <div style={{
                                 padding: '0.75rem',
                                 borderBottom: '1px solid var(--border-primary)',
-                                marginBottom: '0.5rem',
                                 color: 'var(--text-secondary)',
                                 fontSize: '0.875rem',
                                 wordBreak: 'break-all'
                             }}>
                                 {session?.user?.email}
                             </div>
+
+                            <TokenUsageBar />
 
                             <button
                                 onClick={handleSignOut}

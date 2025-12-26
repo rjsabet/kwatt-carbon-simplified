@@ -4,9 +4,9 @@ import { TopBar } from './TopBar';
 
 export function Layout() {
     return (
-        <div className="layout">
+        <div className="layout" style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
             <TopBar />
-            <main style={{ minHeight: 'calc(100vh - 60px)', display: 'flex', flexDirection: 'column' }}>
+            <main style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
                 <Outlet />
             </main>
         </div>
