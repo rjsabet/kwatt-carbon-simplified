@@ -1,0 +1,129 @@
+import React, { useState } from 'react';
+import { Terminal, LogOut, User } from 'lucide-react';
+import { useAuth } from './AuthProvider';
+import { useNavigate } from 'react-router-dom';
+
+export function TopBar() {
+    const { session, signOut } = useAuth();
+    const navigate = useNavigate();
+    const [showDropdown, setShowDropdown] = useState(false);
+
+    const userInitial = session?.user?.email?.[0]?.toUpperCase() || 'U';
+
+    const handleSignOut = async () => {
+        await signOut();
+        navigate('/auth');
+    };
+
+    return (
+        <header style={{
+            height: '60px',
+            borderBottom: '1px solid var(--border-primary)',
+            background: 'var(--bg-secondary)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '0 2rem',
+            position: 'sticky',
+            top: 0,
+            zIndex: 100
+        }}>
+            {/* Logo Section */}
+            <div
+                style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer' }}
+                onClick={() => navigate('/')}
+            >
+                <Terminal size={24} color="var(--accent-primary)" />
+                <span style={{
+                    fontSize: '1.25rem',
+                    fontWeight: 300,
+                    letterSpacing: '0.1em',
+                    color: 'var(--text-primary)'
+                }}>
+                    CARBON<span style={{ color: 'var(--accent-primary)', fontWeight: 700 }}> AGENTIC</span>
+                </span>
+            </div>
+
+            {/* User Section */}
+            <div style={{ position: 'relative' }}>
+                <button
+                    onClick={() => setShowDropdown(!showDropdown)}
+                    style={{
+                        width: '36px',
+                        height: '36px',
+                        borderRadius: '50%',
+                        background: 'var(--accent-primary)',
+                        color: 'var(--bg-primary)',
+                        border: 'none',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: '1rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        transition: 'transform 0.2s',
+                    }}
+                    onMouseEnter={(e) => e.currentTarget.style.transform = 'scale(1.05)'}
+                    onMouseLeave={(e) => e.currentTarget.style.transform = 'scale(1)'}
+                >
+                    {userInitial}
+                </button>
+
+                {showDropdown && (
+                    <>
+                        <div
+                            style={{ position: 'fixed', inset: 0, zIndex: 99 }}
+                            onClick={() => setShowDropdown(false)}
+                        />
+                        <div style={{
+                            position: 'absolute',
+                            top: 'calc(100% + 0.5rem)',
+                            right: 0,
+                            width: '200px',
+                            background: 'var(--bg-secondary)',
+                            border: '1px solid var(--border-primary)',
+                            borderRadius: '4px',
+                            padding: '0.5rem',
+                            boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
+                            zIndex: 100
+                        }}>
+                            <div style={{
+                                padding: '0.75rem',
+                                borderBottom: '1px solid var(--border-primary)',
+                                marginBottom: '0.5rem',
+                                color: 'var(--text-secondary)',
+                                fontSize: '0.875rem',
+                                wordBreak: 'break-all'
+                            }}>
+                                {session?.user?.email}
+                            </div>
+
+                            <button
+                                onClick={handleSignOut}
+                                style={{
+                                    width: '100%',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.5rem',
+                                    padding: '0.5rem 0.75rem',
+                                    background: 'transparent',
+                                    border: 'none',
+                                    color: '#ff4444',
+                                    cursor: 'pointer',
+                                    fontSize: '0.875rem',
+                                    textAlign: 'left',
+                                    borderRadius: '4px'
+                                }}
+                                onMouseEnter={(e) => e.currentTarget.style.background = 'rgba(255, 68, 68, 0.1)'}
+                                onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
+                            >
+                                <LogOut size={16} />
+                                Sign Out
+                            </button>
+                        </div>
+                    </>
+                )}
+            </div>
+        </header>
+    );
+}
