@@ -96,6 +96,9 @@ export function Editor() {
     const contextMenuRef = useRef(null);
     const hiddenFileInputRef = useRef(null);
     const messagesEndRef = useRef(null);
+    const [currentContextTokens, setCurrentContextTokens] = useState(0);
+    const CONTEXT_LIMIT = 65000;
+    const COMPACT_TARGET = 4096;
     const abortControllerRef = useRef(null);
 
     // Fetch initial state
@@ -132,6 +135,20 @@ export function Editor() {
                 }
 
                 setFiles(Object.values(latestFiles));
+
+                // 3. Get Last Token Usage for Persistence
+                const { data: usageData } = await supabase
+                    .from('token_usage')
+                    .select('input_tokens')
+                    .eq('project_id', id)
+                    .order('created_at', { ascending: false })
+                    .limit(1)
+                    .single();
+
+                if (usageData) {
+                    setCurrentContextTokens(usageData.input_tokens);
+                }
+
             } catch (err) {
                 console.error(err);
             } finally {
@@ -248,6 +265,47 @@ export default function App() {
         }
         setSecurityWarning(null);
 
+        // --- AUTO-COMPACTION CHECK ---
+        // If we are over the limit, we must compact BEFORE sending the new user message.
+        // But we need to keep the USER's INTENT (input) to send AFTER compaction.
+        let messagesToUse = [...messages];
+
+        if (currentContextTokens > CONTEXT_LIMIT) {
+            setMessages(prev => [...prev, { role: 'system', content: 'Context limit reached. Auto-compacting history...' }]);
+
+            try {
+                // Perform Compaction
+                const summary = await performAutoCompact(messages);
+
+                // Replace history with summary
+                const newHistory = [
+                    { role: 'assistant', content: `[Previous conversation summary]: ${summary}` }
+                ];
+
+                messagesToUse = newHistory;
+                setMessages(prev => [...newHistory, { role: 'system', content: 'Conversation compacted. Resuming...' }]);
+
+                // PERSIST COMPACTION: 
+                // 1. Delete old messages from DB (to prevent them from loading on refresh)
+                await supabase.from('messages').delete().eq('project_id', id);
+
+                // 2. Insert the Summary as the first message
+                await supabase.from('messages').insert({
+                    project_id: id,
+                    role: 'assistant',
+                    content: `[Previous conversation summary]: ${summary}`
+                });
+
+                // Reset token count (heuristic, will update on next response)
+                setCurrentContextTokens(COMPACT_TARGET);
+
+            } catch (err) {
+                console.error("Compaction failed:", err);
+                setMessages(prev => [...prev, { role: 'system', content: 'Compaction failed. Continuing with full history (risk of cut-off).' }]);
+            }
+        }
+
+
         // Determine model - switch to vision model if image attached
         let modelToUse = projectModel;
         if (attachedImage) {
@@ -264,6 +322,7 @@ export default function App() {
             ...(attachedImage && { image: attachedImage.base64 })
         };
 
+        // UI Update (Visual Only)
         setMessages(prev => [...prev, userMsg]);
         setInput('');
         setAttachedImage(null); // Clear image after send
@@ -285,6 +344,9 @@ export default function App() {
 
             abortControllerRef.current = new AbortController();
 
+            // USE messagesToUse (which might be compacted) + userMsg
+            const apiMessages = [...messagesToUse, userMsg];
+
             const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/chat`, {
                 method: 'POST',
                 headers: {
@@ -292,7 +354,7 @@ export default function App() {
                     'Authorization': `Bearer ${session.access_token}`
                 },
                 body: JSON.stringify({
-                    messages: [...messages, userMsg],
+                    messages: apiMessages,
                     projectId: id,
                     files: files.map(f => ({ path: f.path, content: f.content })),
                     model: modelToUse,
@@ -363,7 +425,15 @@ export default function App() {
             if (tokenMetaMatch) {
                 try {
                     const tokenData = JSON.parse(tokenMetaMatch[1]);
-                    recordUsage(tokenData.input || 0, tokenData.output || 0, id, modelToUse);
+                    const inp = tokenData.input || 0;
+                    const out = tokenData.output || 0;
+                    recordUsage(inp, out, id, modelToUse);
+
+                    // Update Context Tracker
+                    // input tokens roughly equals current context size + new prompt
+                    if (inp > 0) {
+                        setCurrentContextTokens(inp);
+                    }
                 } catch (e) {
                     console.error('Error parsing token metadata:', e);
                 }
@@ -408,6 +478,59 @@ export default function App() {
             setIsStreaming(false);
             setMessages(prev => [...prev, { role: 'system', content: 'Error connecting to AI Agent. ' + err.message }]);
         }
+    };
+
+    // --- AUTO-COMPACT HELPER ---
+    const performAutoCompact = async (currentMessages) => {
+        // We reuse the /chat endpoint but with a special system instruction or just a summarization prompt.
+        // Easiest is to send a direct prompt to the model.
+
+        const compactionPrompt = [
+            ...currentMessages,
+            {
+                role: 'user',
+                content: `Please provide a concise summary of our entire conversation so far, focusing on the key technical details, decisions, and current state of the project. Keep the summary under 4000 tokens. Do not include introductory text, just the summary.`
+            }
+        ];
+
+        // We can't use the standard chat loop because we don't want to affect UI state or file operations.
+        // We'll do a one-off fetch.
+
+        const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/chat`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${session.access_token}`
+            },
+            body: JSON.stringify({
+                messages: compactionPrompt,
+                projectId: id,
+                files: [], // reducing context overhead, we just want chat summary
+                model: 'qwen.qwen3-next-80b-a3b' // Use a capable model
+            })
+        });
+
+        if (!response.ok) throw new Error("Compaction request failed");
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let summary = '';
+
+        // Read stream
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const chunk = decoder.decode(value, { stream: true });
+
+            // Filter out internal metadata/file blocks if any (unlikely for pure summary but safety first)
+            // And mostly, we just want the text.
+            // But we need to handle the [TOKEN_META] at the end to clean it up.
+            summary += chunk;
+        }
+
+        // Cleanup summary
+        summary = summary.replace(/\n?\[TOKEN_META\].*?\[\/TOKEN_META\]/, '');
+        return summary;
     };
 
     // --- PREVIEW INTERACTIVITY HANDLERS ---
@@ -565,21 +688,43 @@ export default function App() {
 
     const applyPatch = (originalContent, patchContent) => {
         // Format: <<<< SEARCH ... ==== ... >>>>
-        // Simple string replacement for now.
-        const searchRegex = /<<<< SEARCH\n([\s\S]*?)\n====\n([\s\S]*?)\n>>>>/g;
+        // Improved regex to handle potential whitespace issues
+        // We match: <<<< SEARCH (any whitespace) CONTENT (any whitespace) ==== (any whitespace) REPLACEMENT (any whitespace) >>>>
+        // Use non-greedy match for content
+        const searchRegex = /<<<< SEARCH\s*([\s\S]*?)\s*====\s*([\s\S]*?)\s*>>>>/g;
+
         let newContent = originalContent;
         let match;
 
+        // Reset regex state just in case
+        searchRegex.lastIndex = 0;
+
         while ((match = searchRegex.exec(patchContent)) !== null) {
-            const [_, searchBlock, replaceBlock] = match;
-            // We need to be careful with whitespace.
-            // Try to match exactly.
+            let [_, searchBlock, replaceBlock] = match;
+
+            // Trim whitespace from blocks to aid matching if exact match fails
+            // But usually code indentation matters. 
+            // Let's first try exact match (captured), if fails, try trimmed?
+
+            // Problem: The regex captures 'searchBlock' with potentially leading/trailing newlines if they are inside the tags.
+            // The tags are on their own lines usually.
+
+            // Let's strip the FIRST newline if it exists in the capture group, because <<<< SEARCH is followed by \n usually.
+            if (searchBlock.startsWith('\n')) searchBlock = searchBlock.substring(1);
+            if (replaceBlock.startsWith('\n')) replaceBlock = replaceBlock.substring(1);
+
+            // Also strip LAST newline
+            if (searchBlock.endsWith('\n')) searchBlock = searchBlock.substring(0, searchBlock.length - 1);
+            if (replaceBlock.endsWith('\n')) replaceBlock = replaceBlock.substring(0, replaceBlock.length - 1);
+
             if (newContent.includes(searchBlock)) {
                 newContent = newContent.replace(searchBlock, replaceBlock);
             } else {
-                console.warn("Patch failed: Search block not found.", searchBlock);
-                // Fallback: fuzzy match or ignore? 
-                // For MVP, ignore.
+                console.warn("Patch failed: Search block not found in file.", { searchBlock, fileLength: newContent.length });
+                // Fallback: Try a trimmed search?
+                // This is risky for whitespace sensitive languages (Python), but file for JS/React.
+                // For now, robust failure is better than silent failure.
+                // We could also try ignoring whitespace?
             }
         }
         return newContent;
@@ -892,6 +1037,26 @@ export default function App() {
                             onKeyDown={(e) => e.key === 'Enter' && handleSend()}
                             style={{ flex: 1 }}
                         />
+
+                        {/* Token Usage Indicator */}
+                        <div style={{ position: 'relative', width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center', marginRight: '0.25rem' }} title={`Context Usage: ${currentContextTokens.toLocaleString()} / ${CONTEXT_LIMIT.toLocaleString()} tokens`}>
+                            <svg viewBox="0 0 36 36" style={{ transform: 'rotate(-90deg)', width: '100%', height: '100%' }}>
+                                <path
+                                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                                    fill="none"
+                                    stroke="var(--border-primary)"
+                                    strokeWidth="4"
+                                />
+                                <path
+                                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                                    fill="none"
+                                    stroke={currentContextTokens > 50000 ? '#ff4444' : (currentContextTokens > 30000 ? '#ffbb33' : 'var(--accent-primary)')}
+                                    strokeWidth="4"
+                                    strokeDasharray={`${Math.min(100, (currentContextTokens / CONTEXT_LIMIT) * 100)}, 100`}
+                                />
+                            </svg>
+                        </div>
+
                         {isStreaming ? (
                             <button className="btn btn-primary" onClick={handleStop} style={{ padding: '0 0.8rem', background: '#ff4444' }}>
                                 <StopCircle size={18} />
@@ -906,7 +1071,30 @@ export default function App() {
             </div>
 
             {/* RIGHT PANEL: PREVIEW */}
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'var(--bg-primary)' }}>
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'var(--bg-primary)', position: 'relative' }}>
+
+                {/* BLANK PREVIEW OVERLAY DURING GENERATION */}
+                {isStreaming && (
+                    <div style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        backgroundColor: 'var(--bg-primary)',
+                        zIndex: 50,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: 'var(--text-muted)'
+                    }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
+                            <div className="animate-spin" style={{ width: '24px', height: '24px', border: '2px solid var(--accent-primary)', borderTopColor: 'transparent', borderRadius: '50%' }}></div>
+                            <span style={{ fontSize: '0.9rem' }}>Generating application...</span>
+                        </div>
+                    </div>
+                )}
+
                 {/* Toolbar */}
                 <div style={{ height: '50px', borderBottom: '1px solid var(--border-primary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 1rem' }}>
 
