@@ -190,7 +190,11 @@ export function Editor() {
         try {
             // Prepare files payload for the edge function
             // We strip metadata and just send path/content
-            const payloadFiles = files.map(f => ({ path: f.path, content: f.content }));
+            // FIX: Filter out binary files to prevent payload size issues
+            const BINARY_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.webp', '.mp4', '.webm', '.mp3', '.pdf', '.woff', '.woff2', '.ttf'];
+            const payloadFiles = files
+                .filter(f => !BINARY_EXTENSIONS.some(ext => f.path.toLowerCase().endsWith(ext)))
+                .map(f => ({ path: f.path, content: f.content }));
 
             const { data, error } = await supabase.functions.invoke('deploy', {
                 body: { projectId: id, files: payloadFiles }
@@ -404,7 +408,53 @@ export default function App() {
             abortControllerRef.current = new AbortController();
 
             // USE messagesToUse (which might be compacted) + userMsg
+            // USE messagesToUse (which might be compacted) + userMsg
             const apiMessages = [...messagesToUse, userMsg];
+
+            // FIX: STRICT PAYLOAD CONTROL
+            // Calculate size and truncate if needed
+            let payloadFiles = files
+                .filter(f => !['.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.webp', '.mp4', '.webm', '.mp3', '.pdf'].some(ext => f.path.toLowerCase().endsWith(ext)))
+                .map(f => ({ path: f.path, content: f.content }));
+
+            const MAX_PAYLOAD_SIZE = 5.5 * 1024 * 1024; // 5.5MB safety limit
+
+            // Simple size estimation
+            let payload = {
+                messages: apiMessages,
+                projectId: id,
+                files: payloadFiles,
+                model: modelToUse,
+                image: attachedImage?.base64
+            };
+
+            let jsonString = JSON.stringify(payload);
+            let sizeBytes = new TextEncoder().encode(jsonString).length;
+
+            console.log(`[Agent] Initial Payload Size: ${(sizeBytes / 1024 / 1024).toFixed(2)} MB`);
+
+            if (sizeBytes > MAX_PAYLOAD_SIZE) {
+                console.warn("[Agent] Payload exceeds limit. Truncating files...");
+                // Sort by size (largest first) and remove until we fit
+                // OR better: keep recent/relevant files? 
+                // Simple strategy: Remove largest files first until we fit.
+
+                // We restart with empty files and add back smallest first? 
+                // Or remove largest.
+                // Let's remove largest.
+                payloadFiles.sort((a, b) => b.content.length - a.content.length);
+
+                while (sizeBytes > MAX_PAYLOAD_SIZE && payloadFiles.length > 0) {
+                    const removed = payloadFiles.shift(); // Remove largest
+                    console.log(`[Agent] Dropped file from context: ${removed.path} (${(removed.content.length / 1024).toFixed(2)} KB)`);
+
+                    // Re-calculate
+                    payload.files = payloadFiles;
+                    jsonString = JSON.stringify(payload);
+                    sizeBytes = new TextEncoder().encode(jsonString).length;
+                }
+                console.log(`[Agent] Final Payload Size: ${(sizeBytes / 1024 / 1024).toFixed(2)} MB`);
+            }
 
             const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/chat`, {
                 method: 'POST',
@@ -412,13 +462,7 @@ export default function App() {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${session.access_token}`
                 },
-                body: JSON.stringify({
-                    messages: apiMessages,
-                    projectId: id,
-                    files: files.map(f => ({ path: f.path, content: f.content })),
-                    model: modelToUse,
-                    image: attachedImage?.base64
-                }),
+                body: jsonString,
                 signal: abortControllerRef.current.signal
             });
 
