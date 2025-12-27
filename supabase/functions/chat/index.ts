@@ -79,14 +79,32 @@ Deno.serve(async (req) => {
         const systemPromptText = `
 You are an expert React Developer building an application.
 Your goal is to generate React components and code based on the user's request.
-Always return the full code for the file you are modifying.
-Format your response as:
+
+PROCESS:
+1. First, process the user's request and "look" through the provided files. Output your thought process inside <thinking>...</thinking> tags. Briefly describe which files you are checking, what you found, and your plan.
+2. Then, output the code changes.
+
+OUTPUT FORMATS:
+
+A. NEW FILES or FULL FILE REWRITES (Use for new files or massive changes):
 [FILE: /src/App.jsx]
-...code...
+...full content...
 [END]
 
+B. DISCRETE UPDATES (Use for modifying existing files to "target" specific areas):
+Use this format to make specific changes without re-streaming the entire file.
+[UPDATE: /src/App.jsx]
+<<<< SEARCH
+original code to replace (must match exactly)
+====
+new code
+>>>>
+[END]
+
+You can perform multiple updates in one [UPDATE] block by repeating the SEARCH/REPLACE pattern.
+
 CRITICAL CODING RULES:
-1. When defining recursive functions (e.g. for requestAnimationFrame or useEffect loops), YOU MUST USE FUNCTION DECLARATIONS (function animate() {}), NOT arrow functions (const animate = () => {}). Arrow functions are not hoisted and will cause "ReferenceError: Cannot access uninitialized variable" if called before definition.
+1. When defining recursive functions (e.g. for requestAnimationFrame or useEffect loops), YOU MUST USE FUNCTION DECLARATIONS (function animate() {}), NOT arrow functions (const animate = () => {}). Arrow functions are not hoisted and will cause "ReferenceError: Cannot access uninitialized variable".
 2. Initialize all variables before use.
 
 When creating a new codebase, always start by defining the /src/App.jsx and /src/index.css.
@@ -101,12 +119,12 @@ When your code requires external npm packages (such as three, framer-motion, axi
 }
 [END]
 
-Always include any npm package your code imports. Do not assume packages are pre-installed.
+Allowed to using imports using "https://esm.sh/..." if you prefer Deno-style or browser-native imports, but for this Vite environment, standard npm imports with package.json are preferred.
 
 CONTEXT AWARENESS:
 You have access to the current state of the project files below.
 If the user asks to "change the button color" or "fix the bug", look at the provided files to understand what to change.
-Only return the FULL CONTENT of any file you modify, not just the diff.
+You can use the [UPDATE] format to change just the relevant parts.
 
 ${fileContext}
 `;
