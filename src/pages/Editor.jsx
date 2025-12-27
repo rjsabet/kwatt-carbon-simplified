@@ -14,6 +14,24 @@ const PREVIEW_TOOLS_CODE = `
 (function() {
     console.log('[PreviewTools] Initializing...');
 
+    // [AGENT_CAPABILITIES] Error Capturing
+    const originalError = console.error;
+    console.error = function(...args) {
+        originalError.apply(console, args);
+        // Debounce or filter? For now send all.
+        window.parent.postMessage({
+            type: 'PREVIEW_ERROR',
+            message: args.map(a => a ? a.toString() : '').join(' ')
+        }, '*');
+    };
+
+    window.onerror = function(msg, url, line, col, error) {
+        window.parent.postMessage({
+            type: 'PREVIEW_ERROR',
+            message: msg
+        }, '*');
+    };
+
     // Helper to find React Component name (best effort)
     function getComponentName(element) {
         // React internal fiber key usually starts with __reactFiber
@@ -97,9 +115,16 @@ export function Editor() {
     const hiddenFileInputRef = useRef(null);
     const messagesEndRef = useRef(null);
     const [currentContextTokens, setCurrentContextTokens] = useState(0);
-    const CONTEXT_LIMIT = 65000;
+    const CONTEXT_LIMIT = 20000;
     const COMPACT_TARGET = 4096;
+
     const abortControllerRef = useRef(null);
+
+    // [AGENT_CAPABILITIES] Auto-Loop State
+    const [autoLoopCount, setAutoLoopCount] = useState(0);
+    const MAX_AUTO_LOOPS = 3; // Reduced from 10 to prevent runaway loops
+    const autoLoopTimeoutRef = useRef(null);
+    const lastErrorRef = useRef(''); // Track last error to prevent duplicates
 
     // Fetch initial state
     useEffect(() => {
@@ -218,15 +243,23 @@ export default function App() {
 
 
     const handleStop = () => {
+        // Abort the current request
         if (abortControllerRef.current) {
             abortControllerRef.current.abort();
             abortControllerRef.current = null;
         }
+
+        // CRITICAL: Clear any pending auto-fix timeouts to stop the loop
+        if (autoLoopTimeoutRef.current) {
+            clearTimeout(autoLoopTimeoutRef.current);
+            autoLoopTimeoutRef.current = null;
+        }
+
+        // Reset auto-loop counter to prevent further auto-fixes
+        setAutoLoopCount(MAX_AUTO_LOOPS); // Set to max to block further auto-fixes
+
         setIsStreaming(false);
         setMessages(prev => [...prev, { role: 'system', content: 'Generation stopped by user.' }]);
-
-        // Rollback to pre-generation state if needed?
-        // For now we stop. The user can use "Undo" if they want to revert.
     };
 
     const handleUndo = async (msgIndex) => {
@@ -249,11 +282,23 @@ export default function App() {
         }
     };
 
-    const handleSend = async () => {
-        if (!input.trim() && !attachedImage) return;
+    // Helper for Auto-Loop
+    const triggerAutoFix = (text) => {
+        handleSend(text, { type: 'auto_fix' });
+    };
+
+    const handleSend = async (overrideInput = null, options = {}) => {
+        // CRITICAL: Block sending while already streaming (prevents runaway loops)
+        if (isStreaming) {
+            console.log("[Agent] Blocked send attempt while streaming");
+            return;
+        }
+
+        const textToSend = typeof overrideInput === 'string' ? overrideInput : input;
+        if (!textToSend.trim() && !attachedImage) return;
 
         // Security: Scan user input for prompt injection
-        const inputScan = scanForInjection(input);
+        const inputScan = scanForInjection(textToSend);
         if (!inputScan.isClean) {
             const warning = getWarningMessage(inputScan.threats);
             setSecurityWarning(warning);
@@ -264,6 +309,11 @@ export default function App() {
             return;
         }
         setSecurityWarning(null);
+
+        // Reset Auto-Loop on manual user interaction
+        setAutoLoopCount(0);
+        lastErrorRef.current = ''; // Clear last error so new errors can trigger
+        if (autoLoopTimeoutRef.current) clearTimeout(autoLoopTimeoutRef.current);
 
         // --- AUTO-COMPACTION CHECK ---
         // If we are over the limit, we must compact BEFORE sending the new user message.
@@ -315,15 +365,22 @@ export default function App() {
         }
 
         // Build user message with optional image
+        const isAutoFix = options?.type === 'auto_fix';
         const userMsg = {
             role: 'user',
-            content: input,
+            content: textToSend,
             snapshot: JSON.parse(JSON.stringify(files)), // Deep copy current files as snapshot
-            ...(attachedImage && { image: attachedImage.base64 })
+            ...(attachedImage && { image: attachedImage.base64 }),
+            ...options // Mixin options like { type: 'auto_fix' }
         };
 
         // UI Update (Visual Only)
-        setMessages(prev => [...prev, userMsg]);
+        // For auto-fix, show a subtle system message instead of the raw error
+        if (isAutoFix) {
+            setMessages(prev => [...prev, { role: 'system', content: 'Auto-fixing detected error...' }]);
+        } else {
+            setMessages(prev => [...prev, userMsg]);
+        }
         setInput('');
         setAttachedImage(null); // Clear image after send
 
@@ -331,12 +388,14 @@ export default function App() {
         setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
 
         try {
-            // Save User Message
-            await supabase.from('messages').insert({
-                project_id: id,
-                role: 'user',
-                content: input
-            });
+            // Save User Message (don't save auto-fix system messages to DB)
+            if (!isAutoFix) {
+                await supabase.from('messages').insert({
+                    project_id: id,
+                    role: 'user',
+                    content: textToSend
+                });
+            }
 
             if (!session?.access_token) {
                 throw new Error('Not authenticated. Please log in again.');
@@ -473,7 +532,14 @@ export default function App() {
             // Force Preview Reload
             setPreviewKey(prev => prev + 1);
 
+            // Note: Incomplete generation detection disabled - was causing false positives
+            // Preview errors will still trigger auto-fix when needed
+
         } catch (err) {
+            if (err.name === 'AbortError') {
+                // User stopped manually, do nothing (handled in handleStop)
+                return;
+            }
             console.error(err);
             setIsStreaming(false);
             setMessages(prev => [...prev, { role: 'system', content: 'Error connecting to AI Agent. ' + err.message }]);
@@ -545,11 +611,76 @@ export default function App() {
                     target: data
                 });
             }
+
+            // [AGENT_CAPABILITIES] Handle Preview Errors
+            if (data && data.type === 'PREVIEW_ERROR') {
+                const errorMessage = data.message || '';
+                console.warn("[Agent Monitor] Captured Preview Error:", errorMessage);
+
+                // CRITICAL: Do NOT trigger auto-fix while already streaming
+                if (isStreaming) {
+                    console.log("[Agent Monitor] Ignoring error during active streaming");
+                    return;
+                }
+
+                // Don't trigger if already scheduled
+                if (autoLoopTimeoutRef.current) return;
+
+                // DEDUPLICATION: Don't trigger for the same error twice
+                if (lastErrorRef.current === errorMessage) {
+                    console.log("[Agent Monitor] Ignoring duplicate error");
+                    return;
+                }
+
+                // Ignore common non-critical errors
+                const ignoredErrors = [
+                    'ResizeObserver loop',
+                    'Script error',
+                    'Loading chunk',
+                    'dynamically imported module',
+                    'Failed to fetch'
+                ];
+                if (ignoredErrors.some(e => errorMessage.includes(e))) {
+                    console.log("[Agent Monitor] Ignoring non-critical error");
+                    return;
+                }
+
+                setAutoLoopCount(prev => {
+                    if (prev < MAX_AUTO_LOOPS) {
+                        console.log(`[Agent Monitor] Triggering Auto-Fix (Attempt ${prev + 1}/${MAX_AUTO_LOOPS})`);
+                        lastErrorRef.current = errorMessage; // Track this error
+
+                        // Schedule the fix with delay to avoid transient errors
+                        autoLoopTimeoutRef.current = setTimeout(() => {
+                            autoLoopTimeoutRef.current = null;
+
+                            // Double-check we're not streaming when timeout fires
+                            if (abortControllerRef.current) {
+                                console.log("[Agent Monitor] Skipping auto-fix, streaming in progress");
+                                return;
+                            }
+
+                            const errorMsg = `Fix this error: "${errorMessage}"`;
+                            triggerAutoFix(errorMsg);
+
+                        }, 3000); // Increased delay to 3s
+
+                        return prev + 1;
+                    } else {
+                        console.warn("[Agent Monitor] Auto-Fix limit reached.");
+                        setMessages(prev => [...prev, {
+                            role: 'system',
+                            content: `Auto-fix limit reached. Please fix manually: ${errorMessage}`
+                        }]);
+                        return prev;
+                    }
+                });
+            }
         };
 
         window.addEventListener('message', handleMessage);
         return () => window.removeEventListener('message', handleMessage);
-    }, []);
+    }, [isStreaming]); // Re-create handler when streaming state changes
 
     // Close context menu on click outside
     useEffect(() => {
@@ -685,6 +816,65 @@ export default function App() {
     };
 
 
+
+    // Helper to detect if AI generation appears incomplete
+    const detectIncompleteGeneration = (content, currentFiles) => {
+        const issues = [];
+
+        // 1. Check for unclosed FILE/UPDATE blocks (has opening tag but no [END])
+        const openFileBlocks = (content.match(/\[(FILE|UPDATE):\s*[^\]]+\]/g) || []).length;
+        const closedBlocks = (content.match(/\[END\]/g) || []).length;
+        if (openFileBlocks > closedBlocks) {
+            issues.push('unclosed_file_block');
+        }
+
+        // 2. Check if response ends abruptly (mid-code indicators)
+        const trimmedContent = content.trim();
+        const abruptEndings = [
+            /\{[\s]*$/, // ends with open brace
+            /\([\s]*$/, // ends with open paren
+            /\[[\s]*$/, // ends with open bracket
+            /,[\s]*$/, // ends with comma (incomplete list)
+            /=>[\s]*$/, // ends with arrow (incomplete arrow function)
+            /return[\s]*$/, // ends with return keyword
+            /const[\s]+\w+[\s]*=[\s]*$/, // incomplete variable declaration
+            /function[\s]+\w+[\s]*\([^)]*\)[\s]*$/, // function without body
+        ];
+
+        for (const pattern of abruptEndings) {
+            if (pattern.test(trimmedContent)) {
+                issues.push('abrupt_ending');
+                break;
+            }
+        }
+
+        // 3. Check parsed files for bracket imbalance
+        for (const file of currentFiles) {
+            if (file.path.match(/\.(jsx?|tsx?|css)$/)) {
+                const code = file.content;
+                const openBraces = (code.match(/\{/g) || []).length;
+                const closeBraces = (code.match(/\}/g) || []).length;
+                const openParens = (code.match(/\(/g) || []).length;
+                const closeParens = (code.match(/\)/g) || []).length;
+
+                if (openBraces > closeBraces || openParens > closeParens) {
+                    issues.push(`bracket_imbalance:${file.path}`);
+                }
+            }
+        }
+
+        // 4. Check for truncation indicators in content
+        if (content.includes('I need to continue') ||
+            content.includes('will continue in') ||
+            content.includes('...continuing')) {
+            issues.push('explicit_continuation_needed');
+        }
+
+        return {
+            isIncomplete: issues.length > 0,
+            issues: issues
+        };
+    };
 
     const applyPatch = (originalContent, patchContent) => {
         // Format: <<<< SEARCH ... ==== ... >>>>
@@ -884,30 +1074,55 @@ export default function App() {
 
                 {/* Messages Area */}
                 <div style={{ flex: 1, minHeight: 0, padding: '1rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                    {messages.map((msg, idx) => (
-                        <div key={idx} style={{
-                            alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
-                            maxWidth: '85%',
-                            padding: '1rem',
-                            background: msg.role === 'user' ? 'var(--accent-dim)' : 'var(--bg-tertiary)',
-                            border: `1px solid ${msg.role === 'user' ? 'var(--accent-primary)' : 'var(--border-primary)'} `,
-                            fontSize: '0.875rem'
-                        }}>
-                            <p style={{ marginBottom: '0.25rem', fontSize: '0.7rem', textTransform: 'uppercase', color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between' }}>
-                                <span>{msg.role}</span>
-                                {msg.role === 'user' && msg.snapshot && (
-                                    <button
-                                        onClick={() => handleUndo(idx)}
-                                        title="Undo to this state"
-                                        style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}
-                                    >
-                                        <Undo size={12} />
-                                    </button>
-                                )}
-                            </p>
-                            {formatMessage(msg.content)}
-                        </div>
-                    ))}
+                    {messages.map((msg, idx) => {
+                        // Special rendering for Auto-Fix alerts
+                        if (msg.type === 'auto_fix') {
+                            return (
+                                <div key={idx} style={{
+                                    alignSelf: 'center',
+                                    width: '90%',
+                                    padding: '0.5rem',
+                                    border: '1px dashed #ff4444',
+                                    background: 'rgba(255, 68, 68, 0.05)',
+                                    borderRadius: '4px',
+                                    fontSize: '0.75rem',
+                                    color: '#ff6666',
+                                    marginBottom: '0.5rem',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.5rem'
+                                }}>
+                                    <AlertTriangle size={14} />
+                                    <span>{msg.content}</span>
+                                </div>
+                            );
+                        }
+
+                        return (
+                            <div key={idx} style={{
+                                alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
+                                maxWidth: '85%',
+                                padding: '1rem',
+                                background: msg.role === 'user' ? 'var(--accent-dim)' : 'var(--bg-tertiary)',
+                                border: `1px solid ${msg.role === 'user' ? 'var(--accent-primary)' : 'var(--border-primary)'} `,
+                                fontSize: '0.875rem'
+                            }}>
+                                <p style={{ marginBottom: '0.25rem', fontSize: '0.7rem', textTransform: 'uppercase', color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between' }}>
+                                    <span>{msg.role}</span>
+                                    {msg.role === 'user' && msg.snapshot && (
+                                        <button
+                                            onClick={() => handleUndo(idx)}
+                                            title="Undo to this state"
+                                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}
+                                        >
+                                            <Undo size={12} />
+                                        </button>
+                                    )}
+                                </p>
+                                {formatMessage(msg.content)}
+                            </div>
+                        )
+                    })}
                     <div ref={messagesEndRef} />
                 </div>
 
@@ -1031,11 +1246,12 @@ export default function App() {
 
                         <input
                             className="input"
-                            placeholder={attachedImage ? "Describe what you want to do with this image..." : "Enter instructions..."}
+                            placeholder={isStreaming ? "Generating..." : (attachedImage ? "Describe what you want to do with this image..." : "Enter instructions...")}
                             value={input}
                             onChange={(e) => setInput(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Enter' && handleSend()}
-                            style={{ flex: 1 }}
+                            onKeyDown={(e) => e.key === 'Enter' && !isStreaming && handleSend()}
+                            disabled={isStreaming}
+                            style={{ flex: 1, opacity: isStreaming ? 0.5 : 1 }}
                         />
 
                         {/* Token Usage Indicator */}
