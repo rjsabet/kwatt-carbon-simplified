@@ -34,14 +34,15 @@ export function TopBar() {
                 style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer' }}
                 onClick={() => navigate('/')}
             >
-                <Terminal size={24} color="var(--accent-primary)" />
+                <img src="/carbon-mvp-logo.png" alt="Carbon Logo" style={{ width: '28px', height: 'auto' }} />
                 <span style={{
                     fontSize: '1.25rem',
-                    fontWeight: 300,
-                    letterSpacing: '0.1em',
+                    fontWeight: 700,
+                    fontFamily: 'Chillax-Variable, sans-serif',
+                    letterSpacing: '0.02em',
                     color: 'var(--text-primary)'
                 }}>
-                    CARBON<span style={{ color: 'var(--accent-primary)', fontWeight: 700 }}> AGENTIC</span>
+                    Carbon
                 </span>
             </div>
 

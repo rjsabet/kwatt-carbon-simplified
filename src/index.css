@@ -1,6 +1,6 @@
 :root {
   /* Technical/Dark Theme */
-  --bg-primary: #000000;
+  --bg-primary: #2D2D2D;
   --bg-secondary: #0a0a0a;
   --bg-tertiary: #111111;
 
@@ -8,7 +8,8 @@
   --text-secondary: #a1a1a1;
   --text-muted: #525252;
 
-  --accent-primary: #00ff41; /* Technical Green */
+  --accent-primary: #777BD6;
+  /* Technical Green */
   --accent-secondary: #00cc33;
   --accent-dim: rgba(0, 255, 65, 0.1);
 
@@ -16,7 +17,8 @@
   --border-active: #00ff41;
 
   --font-family: 'Inter', system-ui, -apple-system, sans-serif;
-  --radius-sm: 0px; /* Flat design */
+  --radius-sm: 0px;
+  /* Flat design */
   --radius-md: 0px;
   --radius-lg: 0px;
 }
@@ -60,7 +62,8 @@ body {
   color: var(--accent-primary);
   cursor: pointer;
   transition: all 0.2s ease;
-  border-radius: 0; /* No radius */
+  border-radius: 0;
+  /* No radius */
 }
 
 .btn:hover {
@@ -118,7 +121,7 @@ body {
   width: 100% !important;
 }
 
-.sandpack-fullscreen > div,
+.sandpack-fullscreen>div,
 .sandpack-fullscreen .sp-wrapper,
 .sandpack-fullscreen .sp-layout,
 .sandpack-fullscreen .sp-stack,
@@ -212,4 +215,31 @@ pre[class*="language-"] {
 .token.important,
 .token.variable {
   color: #e5c07b;
+}
+
+@font-face {
+  font-family: 'Chillax-Variable';
+  src: url('/fonts/Chillax-Variable.ttf') format('truetype');
+  font-weight: 200 700;
+  font-display: swap;
+  font-style: normal;
+}
+
+/* Custom Scrollbar for Chat Panel */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #2D2D2D;
+  border-radius: 4px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #3D3D3D;
 }

@@ -1090,7 +1090,7 @@ export default function App() {
                 </div>
 
                 {/* Messages Area */}
-                <div style={{ flex: 1, minHeight: 0, padding: '1rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                <div className="custom-scrollbar" style={{ flex: 1, minHeight: 0, padding: '1rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                     {messages.map((msg, idx) => {
                         // Special rendering for Auto-Fix alerts
                         if (msg.type === 'auto_fix') {
@@ -1120,11 +1120,11 @@ export default function App() {
                                 alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
                                 maxWidth: '85%',
                                 padding: '1rem',
-                                background: msg.role === 'user' ? 'var(--accent-dim)' : 'var(--bg-tertiary)',
-                                border: `1px solid ${msg.role === 'user' ? 'var(--accent-primary)' : 'var(--border-primary)'} `,
+                                background: msg.role === 'user' ? 'rgba(119, 123, 214, 0.15)' : 'var(--bg-tertiary)',
+                                border: `1px solid ${msg.role === 'user' ? 'rgba(119, 123, 214, 0.3)' : 'var(--border-primary)'} `,
                                 fontSize: '0.875rem'
                             }}>
-                                <p style={{ marginBottom: '0.25rem', fontSize: '0.7rem', textTransform: 'uppercase', color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between' }}>
+                                <p style={{ marginBottom: '0.25rem', fontSize: '0.7rem', textTransform: 'uppercase', color: '#ffffff', display: 'flex', justifyContent: 'space-between' }}>
                                     <span>{msg.role}</span>
                                     {msg.role === 'user' && msg.snapshot && (
                                         <button
@@ -1338,10 +1338,10 @@ export default function App() {
                                 onClick={() => setPreviewMode('desktop')}
                                 style={{
                                     padding: '0.4rem',
-                                    background: previewMode === 'desktop' ? 'var(--accent-dim)' : 'transparent',
+                                    background: previewMode === 'desktop' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
                                     border: 'none',
                                     borderRadius: '4px',
-                                    color: previewMode === 'desktop' ? 'var(--accent-primary)' : 'var(--text-muted)',
+                                    color: previewMode === 'desktop' ? 'var(--text-primary)' : 'var(--text-muted)',
                                     cursor: 'pointer'
                                 }}
                                 title="Desktop View"
@@ -1352,10 +1352,10 @@ export default function App() {
                                 onClick={() => setPreviewMode('tablet')}
                                 style={{
                                     padding: '0.4rem',
-                                    background: previewMode === 'tablet' ? 'var(--accent-dim)' : 'transparent',
+                                    background: previewMode === 'tablet' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
                                     border: 'none',
                                     borderRadius: '4px',
-                                    color: previewMode === 'tablet' ? 'var(--accent-primary)' : 'var(--text-muted)',
+                                    color: previewMode === 'tablet' ? 'var(--text-primary)' : 'var(--text-muted)',
                                     cursor: 'pointer'
                                 }}
                                 title="Tablet View"
@@ -1366,10 +1366,10 @@ export default function App() {
                                 onClick={() => setPreviewMode('mobile')}
                                 style={{
                                     padding: '0.4rem',
-                                    background: previewMode === 'mobile' ? 'var(--accent-dim)' : 'transparent',
+                                    background: previewMode === 'mobile' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
                                     border: 'none',
                                     borderRadius: '4px',
-                                    color: previewMode === 'mobile' ? 'var(--accent-primary)' : 'var(--text-muted)',
+                                    color: previewMode === 'mobile' ? 'var(--text-primary)' : 'var(--text-muted)',
                                     cursor: 'pointer'
                                 }}
                                 title="Mobile View"
@@ -1382,10 +1382,10 @@ export default function App() {
                                 onClick={() => setTabletLandscape(!tabletLandscape)}
                                 style={{
                                     padding: '0.4rem',
-                                    background: tabletLandscape ? 'var(--accent-dim)' : 'var(--bg-secondary)',
+                                    background: tabletLandscape ? 'rgba(255, 255, 255, 0.1)' : 'var(--bg-secondary)',
                                     border: '1px solid var(--border-primary)',
                                     borderRadius: '6px',
-                                    color: tabletLandscape ? 'var(--accent-primary)' : 'var(--text-muted)',
+                                    color: tabletLandscape ? 'var(--text-primary)' : 'var(--text-muted)',
                                     cursor: 'pointer',
                                     display: 'flex',
                                     alignItems: 'center',
@@ -1400,7 +1400,7 @@ export default function App() {
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Status: <span style={{ color: status === 'LIVE' ? 'var(--accent-primary)' : 'var(--text-primary)' }}>{status}</span></span>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Status: <span style={{ color: status === 'LIVE' ? 'var(--accent-primary)' : 'var(--text-primary)' }}>{status}</span></span>
                         <button
                             className="btn btn-primary"
                             style={{ fontSize: '0.75rem', padding: '0.4rem 0.8rem', opacity: status === 'DEPLOYING' ? 0.5 : 1 }}

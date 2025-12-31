@@ -47,9 +47,15 @@ export function Auth() {
             gap: '2rem'
         }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                <Terminal size={48} color="var(--accent-primary)" />
-                <h1 style={{ fontSize: '2rem', fontWeight: 300, letterSpacing: '0.1em' }}>
-                    CARBON<span style={{ color: 'var(--accent-primary)', fontWeight: 700 }}> AGENTIC</span>
+                <img src="/carbon-mvp-logo.png" alt="Carbon Logo" style={{ width: '48px', height: 'auto' }} />
+                <h1 style={{
+                    fontSize: '2rem',
+                    fontWeight: 700,
+                    fontFamily: 'Chillax-Variable, sans-serif',
+                    letterSpacing: '0.02em',
+                    color: 'var(--text-primary)'
+                }}>
+                    Carbon
                 </h1>
             </div>
 
