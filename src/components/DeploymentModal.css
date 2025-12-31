@@ -1,0 +1,382 @@
+.deploy-modal-overlay {
+    position: fixed;
+    inset: 0;
+    background-color: rgba(0, 0, 0, 0.8);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+    padding: 1rem;
+}
+
+.deploy-modal-container {
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-lg, 8px);
+    width: 100%;
+    max-width: 42rem;
+    /* max-w-2xl */
+    max-height: 90vh;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+}
+
+.deploy-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 1.5rem;
+    border-bottom: 1px solid var(--border-primary);
+}
+
+.deploy-modal-title {
+    font-size: 1.25rem;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.deploy-close-btn {
+    color: var(--text-secondary);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    transition: color 0.2s;
+}
+
+.deploy-close-btn:hover {
+    color: var(--text-primary);
+}
+
+.deploy-modal-content {
+    padding: 2rem;
+    flex: 1;
+}
+
+.deploy-error-box {
+    margin-bottom: 1.5rem;
+    background-color: rgba(239, 68, 68, 0.1);
+    border: 1px solid rgba(239, 68, 68, 0.5);
+    color: #fecaca;
+    padding: 1rem;
+    border-radius: var(--radius-md, 4px);
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+/* Grids */
+.deploy-grid {
+    display: grid;
+    grid-template-columns: repeat(1, 1fr);
+    gap: 1rem;
+}
+
+@media (min-width: 768px) {
+    .deploy-grid {
+        grid-template-columns: repeat(3, 1fr);
+    }
+}
+
+/* Plan Card */
+.plan-card {
+    cursor: pointer;
+    padding: 1.5rem;
+    border-radius: var(--radius-lg, 8px);
+    border: 1px solid var(--border-primary);
+    background-color: var(--bg-tertiary);
+    transition: all 0.2s;
+}
+
+.plan-card:hover {
+    border-color: var(--text-secondary);
+    transform: scale(1.02);
+}
+
+.plan-card.recommended {
+    background-color: rgba(0, 255, 65, 0.05);
+    /* --accent-dim */
+    border-color: var(--accent-primary);
+    box-shadow: 0 0 15px rgba(0, 255, 65, 0.1);
+}
+
+.plan-price {
+    font-size: 1.5rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-bottom: 0.5rem;
+}
+
+.plan-desc {
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+}
+
+/* Inputs */
+.deploy-input-group {
+    margin-bottom: 1.5rem;
+}
+
+.deploy-label {
+    display: block;
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+    margin-bottom: 0.5rem;
+}
+
+.deploy-input {
+    width: 100%;
+    background-color: var(--bg-tertiary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-md, 4px);
+    padding: 0.75rem 1rem;
+    color: var(--text-primary);
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.2s;
+}
+
+.deploy-input:focus {
+    border-color: var(--accent-primary);
+}
+
+.deploy-mock-payment {
+    background-color: var(--bg-tertiary);
+    padding: 1rem;
+    border-radius: var(--radius-md, 4px);
+    border: 1px solid var(--border-primary);
+}
+
+.deploy-stripe-el {
+    height: 2.5rem;
+    background-color: #222;
+    border: 1px solid var(--border-primary);
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    padding: 0 0.75rem;
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+}
+
+/* Buttons */
+.deploy-btn-primary {
+    width: 100%;
+    background-color: #2563eb;
+    /* Blue-600 */
+    color: white;
+    font-weight: 500;
+    padding: 0.75rem;
+    border-radius: var(--radius-md, 4px);
+    border: none;
+    cursor: pointer;
+    transition: background-color 0.2s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+}
+
+.deploy-btn-primary:hover {
+    background-color: #1d4ed8;
+}
+
+.deploy-btn-primary:disabled {
+    opacity: 0.7;
+    cursor: not-allowed;
+}
+
+.deploy-btn-secondary {
+    width: 100%;
+    background-color: var(--border-primary);
+    color: var(--text-primary);
+    font-weight: 500;
+    padding: 0.75rem;
+    border-radius: var(--radius-md, 4px);
+    border: none;
+    cursor: pointer;
+    transition: background-color 0.2s;
+}
+
+.deploy-btn-secondary:hover {
+    background-color: var(--text-secondary);
+}
+
+.deploy-link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.75rem 2rem;
+    background-color: var(--accent-primary);
+    color: var(--bg-primary);
+    border-radius: var(--radius-md, 4px);
+    font-weight: 600;
+    text-decoration: none;
+    transition: background-color 0.2s;
+}
+
+.deploy-link-btn:hover {
+    background-color: var(--accent-secondary);
+}
+
+/* Instruction Box */
+.deploy-instruction-box {
+    background-color: var(--bg-tertiary);
+    border-radius: var(--radius-md, 4px);
+    border: 1px solid var(--border-primary);
+    overflow: hidden;
+}
+
+.deploy-instruction-header {
+    padding: 0.5rem 1rem;
+    border-bottom: 1px solid var(--border-primary);
+    background-color: #1a1a1a;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.deploy-copy-btn {
+    color: var(--text-secondary);
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.75rem;
+}
+
+.deploy-copy-btn:hover {
+    color: var(--text-primary);
+}
+
+.deploy-code-block {
+    display: block;
+    background-color: rgba(0, 0, 0, 0.3);
+    padding: 0.5rem;
+    border-radius: 4px;
+    color: #bfdbfe;
+    font-size: 0.75rem;
+    font-family: monospace;
+    overflow-x: auto;
+}
+
+/* Centered/Misc */
+.deploy-center-text {
+    text-align: center;
+}
+
+.deploy-spinner-container {
+    padding: 3rem 0;
+    text-align: center;
+}
+
+.deploy-spinner {
+    width: 4rem;
+    height: 4rem;
+    border: 4px solid rgba(59, 130, 246, 0.3);
+    border-top-color: #3b82f6;
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+    margin: 0 auto 1.5rem;
+}
+
+@keyframes spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+/* Stepper */
+.deploy-stepper {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 1.5rem 2rem 0;
+    margin-bottom: 0.5rem;
+    position: relative;
+    /* Ensure z-index context */
+    z-index: 10;
+}
+
+.deploy-step {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    position: relative;
+    z-index: 20;
+    flex: 1;
+}
+
+.deploy-step-circle {
+    width: 2rem;
+    height: 2rem;
+    border-radius: 50%;
+    background-color: var(--bg-secondary);
+    /* Matches container bg */
+    border: 2px solid var(--border-primary);
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.875rem;
+    font-weight: 600;
+    transition: all 0.3s;
+}
+
+/* Active State */
+.deploy-step.active .deploy-step-circle {
+    border-color: var(--accent-primary);
+    color: var(--accent-primary);
+    box-shadow: 0 0 0 4px rgba(0, 255, 65, 0.1);
+}
+
+/* Completed State */
+.deploy-step.completed .deploy-step-circle {
+    background-color: var(--accent-primary);
+    border-color: var(--accent-primary);
+    color: var(--bg-primary);
+    /* Dark text on green circle */
+}
+
+/* Label Styles */
+.deploy-step-label {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    transition: color 0.3s;
+}
+
+.deploy-step.active .deploy-step-label {
+    color: var(--accent-primary);
+    font-weight: 700;
+}
+
+.deploy-step.completed .deploy-step-label {
+    color: var(--accent-primary);
+}
+
+/* Progress Bar Background */
+.deploy-progress-bg {
+    position: absolute;
+    top: 2.5rem;
+    /* 1.5rem(padding) + 1rem(half circle) = 2.5rem */
+    left: 2rem;
+    right: 2rem;
+    height: 2px;
+    background-color: var(--border-primary);
+    z-index: 10;
+    /* Behind steps (steps are z-20) */
+}
+
+.deploy-progress-fill {
+    height: 100%;
+    background-color: var(--accent-primary);
+    transition: width 0.3s ease;
+}

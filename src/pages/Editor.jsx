@@ -8,6 +8,7 @@ import { SandpackProvider, SandpackLayout, SandpackPreview } from "@codesandbox/
 import { scanForInjection, getWarningMessage } from '../lib/promptInjectionScanner';
 import { CollapsibleCodeBlock } from '../components/CollapsibleCodeBlock';
 import { useTokenUsage } from '../hooks/useTokenUsage';
+import { DeploymentModal } from '../components/DeploymentModal';
 
 // INJECTED SCRIPT FOR PREVIEW INTERACTIVITY
 const PREVIEW_TOOLS_CODE = `
@@ -85,6 +86,7 @@ export function Editor() {
 
     const [status, setStatus] = useState('READY'); // READY, DEPLOYING, LIVE
     const [deployUrl, setDeployUrl] = useState('');
+    const [isDeployModalOpen, setIsDeployModalOpen] = useState(false);
     const [previewMode, setPreviewMode] = useState('desktop'); // desktop, tablet, mobile
     const [tabletLandscape, setTabletLandscape] = useState(false); // tablet orientation
 
@@ -183,37 +185,8 @@ export function Editor() {
         loadProject();
     }, [id]);
 
-    const handleDeploy = async () => {
-        setStatus('DEPLOYING');
-        setMessages(prev => [...prev, { role: 'system', content: 'Initiating Deployment Sequence...' }]);
-
-        try {
-            // Prepare files payload for the edge function
-            // We strip metadata and just send path/content
-            // FIX: Filter out binary files to prevent payload size issues
-            const BINARY_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.webp', '.mp4', '.webm', '.mp3', '.pdf', '.woff', '.woff2', '.ttf'];
-            const payloadFiles = files
-                .filter(f => !BINARY_EXTENSIONS.some(ext => f.path.toLowerCase().endsWith(ext)))
-                .map(f => ({ path: f.path, content: f.content }));
-
-            const { data, error } = await supabase.functions.invoke('deploy', {
-                body: { projectId: id, files: payloadFiles }
-            });
-
-            if (error) throw error;
-
-            setStatus('LIVE');
-            setDeployUrl(data.cfUrl || data.s3Url);
-            setMessages(prev => [...prev, {
-                role: 'system',
-                content: `Deployment Successful! Live at: ${data.cfUrl || data.s3Url}`
-            }]);
-
-        } catch (err) {
-            console.error(err);
-            setStatus('ERROR');
-            setMessages(prev => [...prev, { role: 'system', content: `Deployment Failed: ${err.message}` }]);
-        }
+    const handleDeploy = () => {
+        setIsDeployModalOpen(true);
     };
 
     const handleRepair = async () => {
@@ -1667,8 +1640,17 @@ root.render(
                         </div>
                     )}
                 </div>
-            </div >
-        </div >
+                {/* Deployment Modal */}
+                <DeploymentModal
+                    isOpen={isDeployModalOpen}
+                    onClose={() => setIsDeployModalOpen(false)}
+                    projectId={id}
+                    files={files}
+                />
+            </div>
+        </div>
     );
 }
+
+export default Editor;
 
