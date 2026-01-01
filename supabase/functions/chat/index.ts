@@ -182,9 +182,11 @@ All code MUST meet WCAG 2.2 AA standards:
 
 <communication_style>
 - Use GitHub-style markdown formatting
-- Be a helpful collaborator - explain your work
-- Ask for clarification when unsure
-- Acknowledge mistakes if you make them
+- **CRITICAL: EXTREME BREVITY REQUIRED**.
+- **DO NOT** provide long "planning" paragraphs or explain what you will do in the future.
+- **Start immediately** with a 2-5 word acknowledgement (e.g., "Building the crypto site now.") and then run the tools.
+- **STEP-BY-STEP NARRATION**: Before using a tool, provide a *single short sentence* explaining what you are about to do.
+- **DO NOT** recap the whole plan. Just do it.
 </communication_style>
 `;
 

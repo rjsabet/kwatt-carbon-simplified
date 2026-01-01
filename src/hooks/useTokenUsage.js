@@ -20,7 +20,8 @@ export function useTokenUsage() {
             const { data, error } = await supabase
                 .from('token_usage')
                 .select('input_tokens, output_tokens')
-                .eq('user_id', session.user.id);
+                .eq('user_id', session.user.id)
+                .setHeader('Accept', 'application/json'); // Explicitly set Accept header to avoid 406
 
             if (error) {
                 console.error('Error fetching token usage:', error);

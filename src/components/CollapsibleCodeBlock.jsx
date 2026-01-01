@@ -65,9 +65,14 @@ export function CollapsibleCodeBlock({ path, code, isStreaming, isNewFile }) {
                 }} />
 
                 {/* Text */}
-                <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                    {isStreaming ? 'Working on it...' : summary}
-                </span>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <span style={{ fontSize: '0.8rem', fontWeight: 500, color: 'var(--text-primary)' }}>
+                        {filename}
+                    </span>
+                    <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                        {isStreaming ? 'Generating...' : (isNewFile ? 'New File' : 'Updated')}
+                    </span>
+                </div>
             </div>
 
             {/* Expandable content */}

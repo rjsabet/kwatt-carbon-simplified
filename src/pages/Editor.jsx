@@ -9,6 +9,8 @@ import { scanForInjection, getWarningMessage } from '../lib/promptInjectionScann
 import { CollapsibleCodeBlock } from '../components/CollapsibleCodeBlock';
 import { useTokenUsage } from '../hooks/useTokenUsage';
 import { DeploymentModal } from '../components/DeploymentModal';
+import { ProgressUpdates } from '../components/ProgressUpdates';
+import { FileEditsList } from '../components/FileEditsList';
 
 // INJECTED SCRIPT FOR PREVIEW INTERACTIVITY
 const PREVIEW_TOOLS_CODE = `
@@ -552,6 +554,11 @@ export default function App() {
             setIsStreaming(false);
             abortControllerRef.current = null;
 
+            // [CLEANUP] Ensure no tools are left in 'calling' state (would cause infinite spinner)
+            setToolActivity(prev => prev.map(t =>
+                t.status === 'calling' ? { ...t, status: 'error', error: 'Interrupted' } : t
+            ));
+
             // [TOOL USE] Refresh files from DB if any tool was used (tools write directly to DB)
             // Check buffer instead of state since state might not be updated yet
             const hadToolCalls = buffer.includes('[TOOL_CALL:') || buffer.includes('[TOOL_RESULT:');
@@ -605,6 +612,9 @@ export default function App() {
                 return currentFiles;
             });
 
+            // Force Preview Reload
+            setPreviewKey(prev => prev + 1);
+
             // Save Assistant Message (without token metadata)
             await supabase.from('messages').insert({
                 project_id: id,
@@ -625,6 +635,10 @@ export default function App() {
             }
             console.error(err);
             setIsStreaming(false);
+            // Cleanup stuck tools on error too
+            setToolActivity(prev => prev.map(t =>
+                t.status === 'calling' ? { ...t, status: 'error', error: 'Stream Error' } : t
+            ));
             setMessages(prev => [...prev, { role: 'system', content: 'Error connecting to AI Agent. ' + err.message }]);
         }
     };
@@ -960,17 +974,29 @@ export default function App() {
     };
 
     // Helper to format chat messages with collapsible code blocks
-    const formatMessage = (content, msgIndex) => {
+    const formatMessage = (content) => {
+        if (!content) return null;
+
         const parts = [];
         let lastIndex = 0;
+        let match;
+
+        // [TRACKING] Aggregate unique files edited in this message
+        const editedFiles = new Set();
+        const fileScannerRegex = /\[(FILE|UPDATE):\s*(.*?)\]/g;
+        let scanMatch;
+        while ((scanMatch = fileScannerRegex.exec(content)) !== null) {
+            editedFiles.add(scanMatch[2].trim());
+        }
+
         // Regex for Thinking, File blocks, Token Meta, and Tool markers
         const mixedRegex = /(<thinking>([\s\S]*?)(?:<\/thinking>|$))|(\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)(?:\[END\]|$))|(\[TOKEN_META\][\s\S]*?\[\/TOKEN_META\])|(\[TOOL_CALL:\w+\]\n?)|(\[TOOL_RESULT:\w+:(?:success|error)\][^\n]*\n?)/g;
-        let match;
 
         while ((match = mixedRegex.exec(content)) !== null) {
             // Text before match
             if (match.index > lastIndex) {
-                parts.push(<span key={`text-${lastIndex}`}>{content.substring(lastIndex, match.index)}</span>);
+                const text = content.substring(lastIndex, match.index);
+                if (text) parts.push(<span key={lastIndex}>{text}</span>);
             }
 
             if (match[1]) {
@@ -1018,6 +1044,13 @@ export default function App() {
             parts.push(<span key={lastIndex}>{content.substring(lastIndex)}</span>);
         }
 
+        // [NEW] Append Files Edited List if any files were found
+        if (editedFiles.size > 0) {
+            parts.push(
+                <FileEditsList key="edits-list" files={Array.from(editedFiles)} />
+            );
+        }
+
         return parts;
     };
 
@@ -1036,7 +1069,8 @@ export default function App() {
                 display: 'flex',
                 flexDirection: 'column',
                 borderRight: '1px solid var(--border-primary)',
-                background: 'var(--bg-secondary)',
+                background: 'rgba(20, 20, 20, 0.95)', // Glass-ish
+                backdropFilter: 'blur(10px)',
                 overflow: 'hidden'
             }}>
                 {/* Header */}
@@ -1096,9 +1130,11 @@ export default function App() {
                                 alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
                                 maxWidth: '85%',
                                 padding: '1rem',
-                                background: msg.role === 'user' ? 'rgba(119, 123, 214, 0.15)' : 'var(--bg-tertiary)',
-                                border: `1px solid ${msg.role === 'user' ? 'rgba(119, 123, 214, 0.3)' : 'var(--border-primary)'} `,
-                                fontSize: '0.875rem'
+                                background: msg.role === 'user' ? 'rgba(99, 102, 241, 0.15)' : 'var(--bg-tertiary)',
+                                border: `1px solid ${msg.role === 'user' ? 'rgba(99, 102, 241, 0.3)' : 'var(--border-primary)'} `,
+                                borderRadius: msg.role === 'user' ? '12px 12px 2px 12px' : '12px 12px 12px 2px',
+                                fontSize: '0.875rem',
+                                boxShadow: '0 2px 8px rgba(0,0,0,0.1)'
                             }}>
                                 <p style={{ marginBottom: '0.25rem', fontSize: '0.7rem', textTransform: 'uppercase', color: '#ffffff', display: 'flex', justifyContent: 'space-between' }}>
                                     <span>{msg.role}</span>
@@ -1117,43 +1153,10 @@ export default function App() {
                         )
                     })}
 
-                    {/* [TOOL USE] Tool Activity Indicator */}
-                    {isStreaming && toolActivity.length > 0 && (
-                        <div style={{
-                            padding: '0.75rem',
-                            background: 'rgba(99, 102, 241, 0.1)',
-                            border: '1px solid rgba(99, 102, 241, 0.3)',
-                            borderRadius: '8px',
-                            fontSize: '0.75rem',
-                            color: 'var(--text-secondary)'
-                        }}>
-                            <div style={{ marginBottom: '0.5rem', fontWeight: '600', color: 'var(--text-primary)' }}>
-                                🔧 Agent Tools
-                            </div>
-                            {toolActivity.map((activity, idx) => (
-                                <div key={idx} style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '0.5rem',
-                                    marginBottom: '0.25rem',
-                                    paddingLeft: '0.5rem'
-                                }}>
-                                    {activity.status === 'calling' ? (
-                                        <span style={{ color: '#6366f1' }}>⏳</span>
-                                    ) : activity.status === 'success' ? (
-                                        <span style={{ color: '#22c55e' }}>✓</span>
-                                    ) : (
-                                        <span style={{ color: '#ef4444' }}>✗</span>
-                                    )}
-                                    <span style={{ fontFamily: 'monospace' }}>{activity.tool}</span>
-                                    {activity.status === 'calling' && (
-                                        <span style={{ color: 'var(--text-muted)' }}>running...</span>
-                                    )}
-                                    {activity.error && (
-                                        <span style={{ color: '#ef4444', fontSize: '0.7rem' }}>{activity.error}</span>
-                                    )}
-                                </div>
-                            ))}
+                    {/* [TOOL USE] Progress Updates Component */}
+                    {toolActivity.length > 0 && (
+                        <div style={{ marginBottom: '1rem' }}>
+                            <ProgressUpdates actions={toolActivity} />
                         </div>
                     )}
 
