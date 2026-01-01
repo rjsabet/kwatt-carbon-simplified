@@ -87,6 +87,7 @@ export function Editor() {
     const [status, setStatus] = useState('READY'); // READY, DEPLOYING, LIVE
     const [deployUrl, setDeployUrl] = useState('');
     const [isDeployModalOpen, setIsDeployModalOpen] = useState(false);
+    const [isInputFocused, setIsInputFocused] = useState(false);
     const [previewMode, setPreviewMode] = useState('desktop'); // desktop, tablet, mobile
     const [tabletLandscape, setTabletLandscape] = useState(false); // tablet orientation
 
@@ -127,6 +128,9 @@ export function Editor() {
     const MAX_AUTO_LOOPS = 3; // Reduced from 10 to prevent runaway loops
     const autoLoopTimeoutRef = useRef(null);
     const lastErrorRef = useRef(''); // Track last error to prevent duplicates
+
+    // [TOOL USE] Tool activity tracking
+    const [toolActivity, setToolActivity] = useState([]); // { tool, status, timestamp }
 
     // Fetch initial state
     useEffect(() => {
@@ -184,6 +188,30 @@ export function Editor() {
         }
         loadProject();
     }, [id]);
+
+    // [TOOL USE] Refresh files from DB after tool execution
+    const refreshFilesFromDB = async () => {
+        try {
+            const { data: fileData } = await supabase
+                .from('project_files')
+                .select('*')
+                .eq('project_id', id)
+                .order('version', { ascending: false });
+
+            const latestFiles = {};
+            if (fileData) {
+                fileData.forEach(f => {
+                    if (!latestFiles[f.path] || latestFiles[f.path].version < f.version) {
+                        latestFiles[f.path] = f;
+                    }
+                });
+            }
+            setFiles(Object.values(latestFiles).map(f => ({ path: f.path, content: f.content, version: f.version })));
+            setPreviewKey(prev => prev + 1);
+        } catch (err) {
+            console.error('Error refreshing files:', err);
+        }
+    };
 
     const handleDeploy = () => {
         setIsDeployModalOpen(true);
@@ -453,6 +481,7 @@ export default function App() {
             // Start streaming state
             setIsStreaming(true);
             setFileOperations({});
+            setToolActivity([]); // Reset tool activity
 
             while (true) {
                 const { done, value } = await reader.read();
@@ -488,6 +517,33 @@ export default function App() {
                     lastMatchEnd = match.index + fullMatch.length;
                 }
 
+                // [TOOL USE] Parse tool activity markers
+                const toolCallRegex = /\[TOOL_CALL:(\w+)\]/g;
+                const toolResultRegex = /\[TOOL_RESULT:(\w+):(success|error)\]([^\n]*)/g;
+
+                let toolMatch;
+                while ((toolMatch = toolCallRegex.exec(newContentToCheck)) !== null) {
+                    const toolName = toolMatch[1];
+                    setToolActivity(prev => {
+                        // Avoid duplicates
+                        if (prev.some(t => t.tool === toolName && t.status === 'calling')) return prev;
+                        return [...prev, { tool: toolName, status: 'calling', timestamp: Date.now() }];
+                    });
+                }
+
+                while ((toolMatch = toolResultRegex.exec(newContentToCheck)) !== null) {
+                    const [, toolName, status, errorMsg] = toolMatch;
+                    setToolActivity(prev => {
+                        // Update the calling entry to result
+                        const updated = prev.map(t =>
+                            (t.tool === toolName && t.status === 'calling')
+                                ? { ...t, status, error: errorMsg?.trim(), timestamp: Date.now() }
+                                : t
+                        );
+                        return updated;
+                    });
+                }
+
                 // Advance processed index so we don't re-process these blocks
                 processedIndex += lastMatchEnd;
             }
@@ -495,6 +551,14 @@ export default function App() {
             // End streaming state
             setIsStreaming(false);
             abortControllerRef.current = null;
+
+            // [TOOL USE] Refresh files from DB if any tool was used (tools write directly to DB)
+            // Check buffer instead of state since state might not be updated yet
+            const hadToolCalls = buffer.includes('[TOOL_CALL:') || buffer.includes('[TOOL_RESULT:');
+            if (hadToolCalls) {
+                console.log('Tool calls detected, refreshing files from DB...');
+                await refreshFilesFromDB();
+            }
 
             // Parse and record token usage
             const tokenMetaMatch = buffer.match(/\[TOKEN_META\](.*?)\[\/TOKEN_META\]/);
@@ -529,9 +593,11 @@ export default function App() {
                 });
             }
 
-            // Final Save to DB (after stream completes, with clean buffer) (Wait, buffer still has it?)
-            // Remove token metadata from buffer before saving to DB
+            // Final Save to DB (after stream completes, with clean buffer)
+            // Remove token metadata and tool markers from buffer before saving to DB
             buffer = buffer.replace(/\n?\[TOKEN_META\].*?\[\/TOKEN_META\]/, '');
+            buffer = buffer.replace(/\[TOOL_CALL:\w+\]\n?/g, '');
+            buffer = buffer.replace(/\[TOOL_RESULT:\w+:(?:success|error)\][^\n]*\n?/g, '');
 
             // Use callback to get latest files state (avoids stale closure)
             setFiles(currentFiles => {
@@ -680,7 +746,7 @@ export default function App() {
                             const errorMsg = `Fix this error: "${errorMessage}"`;
                             triggerAutoFix(errorMsg);
 
-                        }, 3000); // Increased delay to 3s
+                        }, 1000); // Reduced delay to 1s
 
                         return prev + 1;
                     } else {
@@ -699,16 +765,7 @@ export default function App() {
         return () => window.removeEventListener('message', handleMessage);
     }, [isStreaming]); // Re-create handler when streaming state changes
 
-    // Close context menu on click outside
-    useEffect(() => {
-        const handleClick = (e) => {
-            if (contextMenuRef.current && !contextMenuRef.current.contains(e.target)) {
-                setContextMenu(null);
-            }
-        };
-        window.addEventListener('click', handleClick);
-        return () => window.removeEventListener('click', handleClick);
-    }, []);
+    // ... (rest of code) ...
 
     const handleTargetElement = () => {
         if (!contextMenu?.target) return;
@@ -717,19 +774,12 @@ export default function App() {
 
         setInput(prev => prev ? prev + '\n' + snippet : snippet);
         setContextMenu(null);
-
-        // Focus input
-        // (Optional: add ref to input to focus it)
     };
 
     const handleReplaceImageClick = () => {
         if (hiddenFileInputRef.current) {
             hiddenFileInputRef.current.click();
         }
-        // We keep contextMenu open or store target? 
-        // We need to know WHICH element to replace. 
-        // We can store it in a ref or state. 
-        // For now contextMenu.target has the info.
     };
 
     const handleImageUpload = (e) => {
@@ -739,23 +789,8 @@ export default function App() {
         const reader = new FileReader();
         reader.onload = (ev) => {
             const base64 = ev.target.result;
-            const fileName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-            const assetPath = `/src/assets/${fileName}`;
-
-            // 1. Add file to project
-            updateFile(assetPath, base64); // Logic to handle binary might be needed? Sandpack supports data urls?
-            // Actually, for images in Sandpack, we usually just put the DataURL if it's small, 
-            // OR we define it as a file. If we define as file, we need to make sure the loader handles it.
-            // But Sandpack standard setup might not handle binary files easily without specific config.
-            // Safest for MVP: Use Base64 Data URI directly in the src attribute.
-
-            // Wait, storing big base64 in JSX is bad.
-            // Better: Store in 'assets' and use import?
-            // Sandpack isn't a real file system.
-            // Let's try to overwrite the src attribute in the code.
-
+            // updateFile(assetPath, base64); // Handled in replaceAttributeInCode now
             replaceAttributeInCode(contextMenu.target.src, base64);
-
             setContextMenu(null);
         };
         reader.readAsDataURL(file);
@@ -769,93 +804,32 @@ export default function App() {
         }
     };
 
-    // Naive code replacement (Assistant is better at this, but for direct interaction we try regex)
-    // This is "Hardcoded" as requested.
     const replaceAttributeInCode = (oldSrc, newSrc) => {
-        // We need to find the file containing this src.
-        // Identify file? Hard without source map.
-        // We'll iterate through JS/JSX files.
-        let updated = false;
-
-        // Sanitize newSrc if it's a URL to avoid breaking quotes
-        // If it's data URI, it's safeish.
-
-        // We assume oldSrc might be fully qualified http://localhost... or relative.
-        // We match loosely?
-        // Easiest: Ask AI to do it?
-        // User asked: "select to add an image ... (which gets stored in an asset folder ... This should open up an image upload) or a video ... (which is hardcoded of course)".
-        // "Hardcoded of course" implies modifying the code.
-
-        // Strategy: AI Agent "Action".
-        // Instead of regex hacking, let's construct a prompt to the AI!
-        // "The user uploaded an image to replace the one at '${oldSrc}'. Please update the code to use the new image."
-        // AND we give the image data?
-
-        // If we want "Asset Folder", we should save the file.
-        // Let's manually save the file to `files` state as `/src/assets/img.png` (Base64 content? No, Sandpack needs special handling for binary).
-        // For Sandpack, we can use the data:image string as the file content if we treat it as an import?
-        // Actually, Sandpack supports static file serving if we configure it right, but standard template might not.
-
-        // Alternative: Use Data URI in `src` directly.
-        // If I ask AI to do it, it's safer.
-
         const timestamp = Date.now();
-        const assetName = contextMenu.target.isImage ? `image_${timestamp}.png` : `video_${timestamp}.mp4`;
+        const assetName = contextMenu?.target?.isImage ? `image_${timestamp}.png` : `video_${timestamp}.mp4`;
 
-        // Construct a message to the AI
-        const prompt = contextMenu.target.isImage
+        const prompt = contextMenu?.target?.isImage
             ? `I want to replace the image (src="${contextMenu.target.src}") with this new image. Please save it to /src/assets/${assetName} and update the code to import and use it.`
             : `I want to replace the video (src="${contextMenu.target.src}") with this link: "${newSrc}". Update the code.`;
 
-        // If image, we need to provide the image data to the AI?
-        // Or we just "upload" it to the virtual FS and tell AI it's there.
-        if (contextMenu.target.isImage) {
-            // We can add the file ourselves
-            // But Sandpack needs it to be in `files`.
-            // Update local state
+        if (contextMenu?.target?.isImage) {
             const assetPath = `/src/assets/${assetName}`;
-            updateFile(assetPath, newSrc); // newSrc is Base64 here
+            updateFile(assetPath, newSrc);
         }
 
-        // Send message to AI
         setInput(prompt);
-        // Auto send?
-        // handleSend(); // Maybe let user confirm?
-        // User requirements: "Gets stored in an asset folder... hardcoded".
-        // Let's populate input and let user hit send, or auto-send.
-        // "This should open up an image upload (which gets stored...)"
-        // It implies the action happens.
-
-        // Let's just update prompt and let user confirm/refine.
-        // It's safer.
-        // Or I can trigger `handleSend` if I'm confident.
-        // Let's just put it in input.
     };
-
-
 
     // Helper to detect if AI generation appears incomplete
     const detectIncompleteGeneration = (content, currentFiles) => {
         const issues = [];
-
-        // 1. Check for unclosed FILE/UPDATE blocks (has opening tag but no [END])
         const openFileBlocks = (content.match(/\[(FILE|UPDATE):\s*[^\]]+\]/g) || []).length;
         const closedBlocks = (content.match(/\[END\]/g) || []).length;
-        if (openFileBlocks > closedBlocks) {
-            issues.push('unclosed_file_block');
-        }
+        if (openFileBlocks > closedBlocks) issues.push('unclosed_file_block');
 
-        // 2. Check if response ends abruptly (mid-code indicators)
         const trimmedContent = content.trim();
         const abruptEndings = [
-            /\{[\s]*$/, // ends with open brace
-            /\([\s]*$/, // ends with open paren
-            /\[[\s]*$/, // ends with open bracket
-            /,[\s]*$/, // ends with comma (incomplete list)
-            /=>[\s]*$/, // ends with arrow (incomplete arrow function)
-            /return[\s]*$/, // ends with return keyword
-            /const[\s]+\w+[\s]*=[\s]*$/, // incomplete variable declaration
-            /function[\s]+\w+[\s]*\([^)]*\)[\s]*$/, // function without body
+            /\{[\s]*$/, /\([\s]*$/, /\[[\s]*$/, /,[\s]*$/, /=>[\s]*$/, /return[\s]*$/, /const[\s]+\w+[\s]*=[\s]*$/, /function[\s]+\w+[\s]*\([^)]*\)[\s]*$/
         ];
 
         for (const pattern of abruptEndings) {
@@ -865,76 +839,54 @@ export default function App() {
             }
         }
 
-        // 3. Check parsed files for bracket imbalance
-        for (const file of currentFiles) {
-            if (file.path.match(/\.(jsx?|tsx?|css)$/)) {
-                const code = file.content;
-                const openBraces = (code.match(/\{/g) || []).length;
-                const closeBraces = (code.match(/\}/g) || []).length;
-                const openParens = (code.match(/\(/g) || []).length;
-                const closeParens = (code.match(/\)/g) || []).length;
-
-                if (openBraces > closeBraces || openParens > closeParens) {
-                    issues.push(`bracket_imbalance:${file.path}`);
-                }
-            }
-        }
-
-        // 4. Check for truncation indicators in content
-        if (content.includes('I need to continue') ||
-            content.includes('will continue in') ||
-            content.includes('...continuing')) {
+        if (content.includes('I need to continue') || content.includes('will continue in') || content.includes('...continuing')) {
             issues.push('explicit_continuation_needed');
         }
 
-        return {
-            isIncomplete: issues.length > 0,
-            issues: issues
-        };
+        return { isIncomplete: issues.length > 0, issues };
     };
 
     const applyPatch = (originalContent, patchContent) => {
         // Format: <<<< SEARCH ... ==== ... >>>>
-        // Improved regex to handle potential whitespace issues
-        // We match: <<<< SEARCH (any whitespace) CONTENT (any whitespace) ==== (any whitespace) REPLACEMENT (any whitespace) >>>>
-        // Use non-greedy match for content
         const searchRegex = /<<<< SEARCH\s*([\s\S]*?)\s*====\s*([\s\S]*?)\s*>>>>/g;
-
         let newContent = originalContent;
         let match;
+        let success = true;
+        let failureReason = null;
 
-        // Reset regex state just in case
         searchRegex.lastIndex = 0;
+
+        // Check if there are ANY matches first
+        if (!patchContent.match(searchRegex)) {
+            // If content has <<<< SEARCH but regex didn't match, maybe malformed?
+            if (patchContent.includes('<<<< SEARCH')) {
+                return { success: false, content: originalContent, reason: "Malformed SEARCH block" };
+            }
+            // No search blocks? check if it was supposed to be a patch.
+            // If type was UPDATE, we expect search blocks.
+            // But for now, if no blocks, we assume it's valid if empty? 
+            // Logic below iterates.
+        }
 
         while ((match = searchRegex.exec(patchContent)) !== null) {
             let [_, searchBlock, replaceBlock] = match;
 
-            // Trim whitespace from blocks to aid matching if exact match fails
-            // But usually code indentation matters. 
-            // Let's first try exact match (captured), if fails, try trimmed?
-
-            // Problem: The regex captures 'searchBlock' with potentially leading/trailing newlines if they are inside the tags.
-            // The tags are on their own lines usually.
-
-            // Let's strip the FIRST newline if it exists in the capture group, because <<<< SEARCH is followed by \n usually.
             if (searchBlock.startsWith('\n')) searchBlock = searchBlock.substring(1);
             if (replaceBlock.startsWith('\n')) replaceBlock = replaceBlock.substring(1);
-
-            // Also strip LAST newline
             if (searchBlock.endsWith('\n')) searchBlock = searchBlock.substring(0, searchBlock.length - 1);
             if (replaceBlock.endsWith('\n')) replaceBlock = replaceBlock.substring(0, replaceBlock.length - 1);
 
             if (newContent.includes(searchBlock)) {
                 newContent = newContent.replace(searchBlock, replaceBlock);
             } else {
-                console.warn("Patch failed: Search block not found in file.", { searchBlock, fileLength: newContent.length });
-                // Fallback: Try a trimmed search?
-                // This is risky for whitespace sensitive languages (Python), but file for JS/React.
-                // For now, robust failure is better than silent failure.
-                // We could also try ignoring whitespace?
+                console.warn("Patch failed: Search block not found.", { searchBlock });
+                success = false;
+                failureReason = `Search block not found: "${searchBlock.slice(0, 50)}..."`;
+                break; // Stop patching if one fails
             }
         }
-        return newContent;
+
+        return { success, content: newContent, reason: failureReason };
     };
 
     const updateFile = (path, content, type = 'FILE') => {
@@ -945,11 +897,31 @@ export default function App() {
             // Track file operation for UI
             setFileOperations(ops => ({ ...ops, [path]: isNewFile }));
 
+            // ARTIFACT CHECK: Check for leaked markers in valid content
+            if (content.includes('<<<< SEARCH') && type === 'FILE') {
+                // Trigger immediate Auto-Fix if not already handling error
+                // We can't trigger auto-fix easily from inside setState updater.
+                // We'll treat this as a "corrupted" update, keep old content?
+                // Or we save it and let the preview error handler catch it?
+                // Preview parsing might fail.
+                console.error("Artifact detected in FILE update");
+                // Use setTimeout to trigger side-effect outside render
+                setTimeout(() => triggerAutoFix(`Error: You left '<<<< SEARCH' artifacts in ${path}. Please remove them.`), 500);
+            }
+
             if (idx >= 0) {
                 const newFiles = [...prev];
                 let finalContent = content;
                 if (type === 'UPDATE') {
-                    finalContent = applyPatch(newFiles[idx].content, content);
+                    const result = applyPatch(newFiles[idx].content, content);
+                    if (!result.success) {
+                        // Trigger Auto-fix for failed patch
+                        console.error("Patch Failed:", result.reason);
+                        setTimeout(() => triggerAutoFix(`Error: Patch failed for ${path}. ${result.reason}. Please rewrite the file or fix the search block.`), 500);
+                        // Return previous state (don't apply broken patch)
+                        return prev;
+                    }
+                    finalContent = result.content;
                 }
                 newFiles[idx] = { ...newFiles[idx], content: finalContent };
                 return newFiles;
@@ -991,8 +963,8 @@ export default function App() {
     const formatMessage = (content, msgIndex) => {
         const parts = [];
         let lastIndex = 0;
-        // Regex for Thinking, File blocks, and Token Meta
-        const mixedRegex = /(<thinking>([\s\S]*?)(?:<\/thinking>|$))|(\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)(?:\[END\]|$))|(\[TOKEN_META\][\s\S]*?\[\/TOKEN_META\])/g;
+        // Regex for Thinking, File blocks, Token Meta, and Tool markers
+        const mixedRegex = /(<thinking>([\s\S]*?)(?:<\/thinking>|$))|(\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)(?:\[END\]|$))|(\[TOKEN_META\][\s\S]*?\[\/TOKEN_META\])|(\[TOOL_CALL:\w+\]\n?)|(\[TOOL_RESULT:\w+:(?:success|error)\][^\n]*\n?)/g;
         let match;
 
         while ((match = mixedRegex.exec(content)) !== null) {
@@ -1031,6 +1003,10 @@ export default function App() {
                 );
             } else if (match[7]) {
                 // TOKEN_META BLOCK - Ignore/Hide
+                // Do nothing
+            } else if (match[8] || match[9]) {
+                // TOOL_CALL or TOOL_RESULT markers - Hide from message display
+                // (handled by toolActivity state indicator instead)
                 // Do nothing
             }
 
@@ -1140,6 +1116,47 @@ export default function App() {
                             </div>
                         )
                     })}
+
+                    {/* [TOOL USE] Tool Activity Indicator */}
+                    {isStreaming && toolActivity.length > 0 && (
+                        <div style={{
+                            padding: '0.75rem',
+                            background: 'rgba(99, 102, 241, 0.1)',
+                            border: '1px solid rgba(99, 102, 241, 0.3)',
+                            borderRadius: '8px',
+                            fontSize: '0.75rem',
+                            color: 'var(--text-secondary)'
+                        }}>
+                            <div style={{ marginBottom: '0.5rem', fontWeight: '600', color: 'var(--text-primary)' }}>
+                                🔧 Agent Tools
+                            </div>
+                            {toolActivity.map((activity, idx) => (
+                                <div key={idx} style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.5rem',
+                                    marginBottom: '0.25rem',
+                                    paddingLeft: '0.5rem'
+                                }}>
+                                    {activity.status === 'calling' ? (
+                                        <span style={{ color: '#6366f1' }}>⏳</span>
+                                    ) : activity.status === 'success' ? (
+                                        <span style={{ color: '#22c55e' }}>✓</span>
+                                    ) : (
+                                        <span style={{ color: '#ef4444' }}>✗</span>
+                                    )}
+                                    <span style={{ fontFamily: 'monospace' }}>{activity.tool}</span>
+                                    {activity.status === 'calling' && (
+                                        <span style={{ color: 'var(--text-muted)' }}>running...</span>
+                                    )}
+                                    {activity.error && (
+                                        <span style={{ color: '#ef4444', fontSize: '0.7rem' }}>{activity.error}</span>
+                                    )}
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
                     <div ref={messagesEndRef} />
                 </div>
 
@@ -1261,14 +1278,36 @@ export default function App() {
                             </label>
                         )}
 
-                        <input
-                            className="input"
+                        <textarea
+                            className="input custom-scrollbar"
                             placeholder={isStreaming ? "Generating..." : (attachedImage ? "Describe what you want to do with this image..." : "Enter instructions...")}
                             value={input}
                             onChange={(e) => setInput(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Enter' && !isStreaming && handleSend()}
+                            onFocus={() => setIsInputFocused(true)}
+                            onBlur={() => setIsInputFocused(false)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !e.shiftKey && !isStreaming) {
+                                    e.preventDefault();
+                                    handleSend();
+                                }
+                            }}
                             disabled={isStreaming}
-                            style={{ flex: 1, opacity: isStreaming ? 0.5 : 1 }}
+                            style={{
+                                flex: 1,
+                                opacity: isStreaming ? 0.5 : 1,
+                                height: isInputFocused ? '120px' : '40px',
+                                minHeight: '40px',
+                                maxHeight: '200px',
+                                transition: 'height 0.2s ease',
+                                resize: 'none',
+                                padding: '0.6rem',
+                                lineHeight: '1.4',
+                                background: 'var(--bg-tertiary)',
+                                border: '1px solid var(--border-primary)',
+                                borderRadius: '6px',
+                                color: 'var(--text-primary)',
+                                outline: 'none'
+                            }}
                         />
 
                         {/* Token Usage Indicator */}
