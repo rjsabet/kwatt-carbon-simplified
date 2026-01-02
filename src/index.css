@@ -243,3 +243,19 @@ pre[class*="language-"] {
 .custom-scrollbar::-webkit-scrollbar-thumb:hover {
   background: #3D3D3D;
 }
+
+/* Auto-expanding textarea */
+.auto-expand-textarea {
+  field-sizing: content;
+  min-height: 42px;
+  max-height: 200px;
+  overflow-y: auto !important;
+}
+
+/* Fallback for browsers that don't support field-sizing */
+@supports not (field-sizing: content) {
+  .auto-expand-textarea {
+    height: auto;
+    min-height: 42px;
+  }
+}

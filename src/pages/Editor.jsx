@@ -15,22 +15,74 @@ const PREVIEW_TOOLS_CODE = `
 (function() {
     console.log('[PreviewTools] Initializing...');
 
+    // Helper to safely serialize any value to a string (prevents DataCloneError)
+    function safeStringify(value) {
+        try {
+            if (value === null) return 'null';
+            if (value === undefined) return 'undefined';
+            if (typeof value === 'string') return value;
+            if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+            if (value instanceof Error) return value.message || value.toString();
+            if (typeof value === 'object') {
+                // Avoid circular references
+                try {
+                    return JSON.stringify(value, (key, val) => {
+                        if (typeof val === 'function') return '[Function]';
+                        if (val instanceof Error) return val.message;
+                        if (val instanceof HTMLElement) return val.tagName;
+                        return val;
+                    }, 2);
+                } catch (e) {
+                    return String(value);
+                }
+            }
+            return String(value);
+        } catch (e) {
+            return '[Unserializable]';
+        }
+    }
+
+    // Helper to safely post message (prevents DataCloneError)
+    function safePostMessage(data) {
+        try {
+            // Create a clean, cloneable object
+            const cleanData = JSON.parse(JSON.stringify(data));
+            window.parent.postMessage(cleanData, '*');
+        } catch (e) {
+            // If JSON serialization fails, send a simplified version
+            console.warn('[PreviewTools] Failed to serialize message, sending simplified version');
+            window.parent.postMessage({
+                type: data.type || 'UNKNOWN',
+                message: safeStringify(data.message || data)
+            }, '*');
+        }
+    }
+
     // [AGENT_CAPABILITIES] Error Capturing
     const originalError = console.error;
     console.error = function(...args) {
         originalError.apply(console, args);
-        // Debounce or filter? For now send all.
-        window.parent.postMessage({
+        // Safely convert all args to strings to avoid DataCloneError
+        const message = args.map(a => safeStringify(a)).join(' ');
+        safePostMessage({
             type: 'PREVIEW_ERROR',
-            message: args.map(a => a ? a.toString() : '').join(' ')
-        }, '*');
+            message: message
+        });
     };
 
     window.onerror = function(msg, url, line, col, error) {
-        window.parent.postMessage({
+        safePostMessage({
             type: 'PREVIEW_ERROR',
-            message: msg
-        }, '*');
+            message: safeStringify(msg)
+        });
+    };
+
+    // Also catch unhandled promise rejections
+    window.onunhandledrejection = function(event) {
+        safePostMessage({
+            type: 'PREVIEW_ERROR',
+            message: 'Unhandled Promise: ' + safeStringify(event.reason)
+        });
     };
 
     // Helper to find React Component name (best effort)
@@ -52,27 +104,25 @@ const PREVIEW_TOOLS_CODE = `
     document.addEventListener('contextmenu', (e) => {
         // We want to control the right click
         e.preventDefault();
-        
+
         const target = e.target;
-        const rect = target.getBoundingClientRect();
-        
-        // Gather info
+
+        // Gather info - use primitives only to avoid DataCloneError
         const info = {
             type: 'PREVIEW_CONTEXT_MENU',
             x: e.clientX,
             y: e.clientY,
-            tagName: target.tagName,
-            src: target.src || target.currentSrc,
-            text: target.innerText?.slice(0, 50),
-            html: target.outerHTML,
-            componentName: getComponentName(target),
-            isImage: target.tagName === 'IMG' || (target.style && target.style.backgroundImage),
+            tagName: target.tagName || '',
+            src: (target.src || target.currentSrc || ''),
+            text: (target.innerText || '').slice(0, 50),
+            html: (target.outerHTML || '').slice(0, 500), // Limit size to prevent issues
+            componentName: getComponentName(target) || '',
+            isImage: target.tagName === 'IMG' || !!(target.style && target.style.backgroundImage),
             isVideo: target.tagName === 'VIDEO',
         };
 
-        // Send to parent
-        // We are in an iframe, so window.parent is the Editor app
-        window.parent.postMessage(info, '*');
+        // Send to parent using safe method
+        safePostMessage(info);
     });
 
     // Listen for highlights from parent? (Optional advanced: highlighting)
@@ -126,6 +176,7 @@ export function Editor() {
     const [autoLoopCount, setAutoLoopCount] = useState(0);
     const MAX_AUTO_LOOPS = 3; // Reduced from 10 to prevent runaway loops
     const autoLoopTimeoutRef = useRef(null);
+    const autoFixStoppedRef = useRef(false); // CRITICAL: Flag to completely stop auto-fix after user stops
 
     const lastErrorRef = useRef(''); // Track last error to prevent duplicates
 
@@ -249,13 +300,17 @@ export default function App() {
             autoLoopTimeoutRef.current = null;
         }
 
+        // CRITICAL: Set the permanent stop flag - auto-fix will NOT run again until user sends a new message
+        autoFixStoppedRef.current = true;
+
         // Reset auto-loop counter to prevent further auto-fixes
         setAutoLoopCount(MAX_AUTO_LOOPS); // Set to max to block further auto-fixes
 
-        // Explicitly clear checking state if we had one (not used yet but good practice)
+        // Clear last error so it doesn't persist
+        lastErrorRef.current = '';
 
         setIsStreaming(false);
-        setMessages(prev => [...prev, { role: 'system', content: 'Generation stopped by user.' }]);
+        setMessages(prev => [...prev, { role: 'system', content: 'Generation stopped by user. Auto-fix disabled until you send a new message.' }]);
     };
 
     const handleFeedback = async (index, rating) => {
@@ -342,6 +397,7 @@ export default function App() {
         // Reset Auto-Loop on manual user interaction
         setAutoLoopCount(0);
         lastErrorRef.current = ''; // Clear last error so new errors can trigger
+        autoFixStoppedRef.current = false; // Re-enable auto-fix when user sends a new message
         if (autoLoopTimeoutRef.current) clearTimeout(autoLoopTimeoutRef.current);
 
         // --- AUTO-COMPACTION CHECK ---
@@ -702,6 +758,12 @@ export default function App() {
                 const errorMessage = data.message || '';
                 console.warn("[Agent Monitor] Captured Preview Error:", errorMessage);
 
+                // CRITICAL: Check if user has stopped auto-fix permanently
+                if (autoFixStoppedRef.current) {
+                    console.log("[Agent Monitor] Auto-fix disabled by user (stopped), ignoring error");
+                    return;
+                }
+
                 // CRITICAL: Do NOT trigger auto-fix while already streaming
                 if (isStreaming) {
                     console.log("[Agent Monitor] Ignoring error during active streaming");
@@ -723,7 +785,12 @@ export default function App() {
                     'Script error',
                     'Loading chunk',
                     'dynamically imported module',
-                    'Failed to fetch'
+                    'Failed to fetch',
+                    'Permission policy',
+                    'Fullscreen',
+                    'allow-presentation',
+                    'allowfullscreen',
+                    'sandpack.codesandbox.io'
                 ];
                 if (ignoredErrors.some(e => errorMessage.includes(e))) {
                     console.log("[Agent Monitor] Ignoring non-critical error");
@@ -738,6 +805,12 @@ export default function App() {
                         // Schedule the fix with delay to avoid transient errors
                         autoLoopTimeoutRef.current = setTimeout(() => {
                             autoLoopTimeoutRef.current = null;
+
+                            // CRITICAL: Re-check if user stopped auto-fix during the timeout
+                            if (autoFixStoppedRef.current) {
+                                console.log("[Agent Monitor] Auto-fix was disabled during timeout, skipping");
+                                return;
+                            }
 
                             // Double-check we're not streaming when timeout fires
                             if (abortControllerRef.current) {
@@ -1062,33 +1135,108 @@ export default function App() {
         const thinking = thinkingMatch ? thinkingMatch[1].trim() : null;
         let cleanContent = content.replace(/<thinking>[\s\S]*?(?:<\/thinking>|$)/, '');
 
-        // 2. Extract Progress
-        const progressMatch = cleanContent.match(/<progress>([\s\S]*?)(?:<\/progress>|$)/);
-        const progressRaw = progressMatch ? progressMatch[1].trim() : null;
-        const progressSteps = progressRaw
-            ? progressRaw.split('\n').filter(l => l.trim().length > 0).map(l => l.replace(/^\d+\.\s*/, '').trim())
-            : [];
-        cleanContent = cleanContent.replace(/<progress>[\s\S]*?(?:<\/progress>|$)/, '');
-
-        // 3. Extract Files
-        const fileRegex = /\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)(?:\[END\]|$)/g;
-        const files = [];
+        // 2. Parse content into ordered segments (text, file blocks, and progress blocks in sequence)
+        // Combined regex to match both file blocks and progress blocks
+        const combinedRegex = /(\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)\[END\])|(<progress>([\s\S]*?)(?:<\/progress>|$))/g;
+        const segments = [];
+        let lastIndex = 0;
         let match;
-        // Reset lastIndex for the regex if it was used before? No, it's new.
-        let fileContentToReplace = cleanContent;
-        while ((match = fileRegex.exec(cleanContent)) !== null) {
-            files.push({
-                type: match[1],
-                path: match[2].trim(),
-                code: match[3].trim(),
-                isNew: fileOperations[match[2].trim()] ?? false
-            });
-            // We strip the file block from the summary
-            fileContentToReplace = fileContentToReplace.replace(match[0], '');
+
+        while ((match = combinedRegex.exec(cleanContent)) !== null) {
+            // Add any text before this block
+            const textBefore = cleanContent.slice(lastIndex, match.index).trim();
+            if (textBefore) {
+                // Clean and split text, removing token meta
+                const cleanText = textBefore
+                    .replace(/\[TOKEN_META\][\s\S]*?\[\/TOKEN_META\]/g, '')
+                    .replace(/\n{3,}/g, '\n\n')
+                    .trim();
+                if (cleanText) {
+                    segments.push({ type: 'text', content: cleanText });
+                }
+            }
+
+            if (match[1]) {
+                // This is a FILE or UPDATE block
+                const blockType = match[2];
+                const path = match[3].trim();
+                let code = match[4].trim();
+
+                if (blockType === 'UPDATE') {
+                    const patchRegex = /<<<< SEARCH\s*([\s\S]*?)\s*====\s*([\s\S]*?)\s*>>>>/g;
+                    const changes = [];
+                    let patchMatch;
+
+                    while ((patchMatch = patchRegex.exec(code)) !== null) {
+                        changes.push({
+                            from: patchMatch[1].trim(),
+                            to: patchMatch[2].trim()
+                        });
+                    }
+
+                    segments.push({
+                        type: 'file',
+                        blockType: 'UPDATE',
+                        path,
+                        changes,
+                        isNew: false
+                    });
+                } else {
+                    segments.push({
+                        type: 'file',
+                        blockType: 'FILE',
+                        path,
+                        code,
+                        isNew: fileOperations[path] ?? true
+                    });
+                }
+            } else if (match[5]) {
+                // This is a progress block
+                const progressRaw = match[6].trim();
+                const progressSteps = progressRaw
+                    .split('\n')
+                    .filter(l => l.trim().length > 0)
+                    .map(l => {
+                        const line = l.trim();
+                        const checkboxMatch = line.match(/^-\s*\[([ x])\]\s*(.+)/i);
+                        if (checkboxMatch) {
+                            return {
+                                completed: checkboxMatch[1].toLowerCase() === 'x',
+                                text: checkboxMatch[2].replace(/\s*✓\s*$/, '').trim()
+                            };
+                        }
+                        return {
+                            completed: false,
+                            text: line.replace(/^\d+\.\s*/, '').trim()
+                        };
+                    });
+
+                if (progressSteps.length > 0) {
+                    segments.push({ type: 'progress', steps: progressSteps });
+                }
+            }
+
+            lastIndex = match.index + match[0].length;
         }
 
-        // 4. Clean Token Meta
-        let summary = fileContentToReplace.replace(/\[TOKEN_META\][\s\S]*?\[\/TOKEN_META\]/g, '').trim();
+        // Add any remaining text after the last block
+        const remainingText = cleanContent.slice(lastIndex).trim();
+        if (remainingText) {
+            const cleanText = remainingText
+                .replace(/\[TOKEN_META\][\s\S]*?\[\/TOKEN_META\]/g, '')
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+            if (cleanText) {
+                segments.push({ type: 'text', content: cleanText });
+            }
+        }
+
+        // Filter out empty segments
+        const filteredSegments = segments.filter(seg => {
+            if (seg.type === 'text') return seg.content.length > 0;
+            if (seg.type === 'progress') return seg.steps.length > 0;
+            return true;
+        });
 
         return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
@@ -1104,49 +1252,164 @@ export default function App() {
                     </div>
                 )}
 
-                {/* PROGRESS BLOCK */}
-                {progressSteps.length > 0 && (
-                    <div style={{ background: 'rgba(59, 130, 246, 0.1)', padding: '0.75rem', borderRadius: '6px', border: '1px solid rgba(59, 130, 246, 0.2)' }}>
-                        <h4 style={{ margin: '0 0 0.5rem 0', fontSize: '0.75rem', textTransform: 'uppercase', color: 'var(--accent-primary)', letterSpacing: '0.05em' }}>Progress Updates</h4>
-                        <ul style={{ margin: 0, paddingLeft: '1.2rem', fontSize: '0.85rem' }}>
-                            {progressSteps.map((step, i) => (
-                                <li key={i} style={{ marginBottom: '0.25rem' }}>{step}</li>
-                            ))}
-                        </ul>
-                    </div>
-                )}
 
-                {/* FILES BLOCK */}
-                {files.length > 0 && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                        <div style={{ fontSize: '0.75rem', textTransform: 'uppercase', color: 'var(--text-secondary)', letterSpacing: '0.05em' }}>Files Edited</div>
-                        {files.map((f, i) => (
-                            <CollapsibleCodeBlock
-                                key={i}
-                                path={f.path}
-                                code={f.code}
-                                isStreaming={isStreaming}
-                                isNewFile={f.isNew}
-                                type={f.type}
-                            />
-                        ))}
-                    </div>
-                )}
+                {/* CONTENT SEGMENTS - Files, text, and progress in order */}
+                {filteredSegments.map((seg, i) => {
+                    if (seg.type === 'text') {
+                        return (
+                            <div key={i} style={{ whiteSpace: 'pre-wrap', lineHeight: '1.5' }}>
+                                {seg.content}
+                            </div>
+                        );
+                    }
 
-                {/* SUMMARY / TEXT */}
-                {summary && (
-                    <div style={{ whiteSpace: 'pre-wrap', lineHeight: '1.5' }}>
-                        {summary}
-                    </div>
-                )}
+                    if (seg.type === 'progress') {
+                        return (
+                            <div key={i} style={{ background: 'rgba(59, 130, 246, 0.1)', padding: '0.75rem', borderRadius: '6px', border: '1px solid rgba(59, 130, 246, 0.2)' }}>
+                                <h4 style={{ margin: '0 0 0.5rem 0', fontSize: '0.75rem', textTransform: 'uppercase', color: 'var(--accent-primary)', letterSpacing: '0.05em' }}>Progress</h4>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.85rem' }}>
+                                    {seg.steps.map((step, j) => (
+                                        <div key={j} style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.5rem',
+                                            opacity: step.completed ? 0.7 : 1
+                                        }}>
+                                            <span style={{
+                                                width: '18px',
+                                                height: '18px',
+                                                borderRadius: '4px',
+                                                border: step.completed ? 'none' : '2px solid var(--border-primary)',
+                                                background: step.completed ? 'var(--accent-primary)' : 'transparent',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'center',
+                                                flexShrink: 0,
+                                                fontSize: '0.7rem',
+                                                color: '#fff'
+                                            }}>
+                                                {step.completed && '✓'}
+                                            </span>
+                                            <span style={{
+                                                textDecoration: step.completed ? 'line-through' : 'none',
+                                                color: step.completed ? 'var(--text-muted)' : 'var(--text-primary)'
+                                            }}>
+                                                {step.text}
+                                            </span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        );
+                    }
+
+                    if (seg.type === 'file') {
+                        if (seg.blockType === 'UPDATE' && seg.changes) {
+                            // Render UPDATE blocks with diff-style view
+                            return (
+                                <div key={i} style={{
+                                    background: 'var(--bg-tertiary)',
+                                    border: '1px solid var(--border-primary)',
+                                    overflow: 'hidden'
+                                }}>
+                                    <div style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.5rem',
+                                        padding: '0.5rem 0.75rem',
+                                        background: 'var(--bg-secondary)',
+                                        borderBottom: '1px solid var(--border-primary)'
+                                    }}>
+                                        <div style={{
+                                            width: '8px',
+                                            height: '8px',
+                                            borderRadius: '50%',
+                                            background: '#ffaa00'
+                                        }} />
+                                        <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+                                            Modified {seg.path.split('/').pop()}
+                                        </span>
+                                    </div>
+                                    <div style={{ padding: '0.75rem', fontSize: '0.8rem' }}>
+                                        {seg.changes.map((change, j) => (
+                                            <div key={j} style={{ marginBottom: j < seg.changes.length - 1 ? '0.75rem' : 0 }}>
+                                                <div style={{
+                                                    background: 'rgba(255, 100, 100, 0.1)',
+                                                    borderLeft: '3px solid #ff6b6b',
+                                                    padding: '0.5rem',
+                                                    marginBottom: '0.25rem',
+                                                    fontFamily: 'monospace',
+                                                    fontSize: '0.75rem',
+                                                    whiteSpace: 'pre-wrap',
+                                                    color: '#ff8a8a',
+                                                    maxHeight: '100px',
+                                                    overflow: 'auto'
+                                                }}>
+                                                    {change.from}
+                                                </div>
+                                                <div style={{
+                                                    background: 'rgba(100, 255, 100, 0.1)',
+                                                    borderLeft: '3px solid #69db7c',
+                                                    padding: '0.5rem',
+                                                    fontFamily: 'monospace',
+                                                    fontSize: '0.75rem',
+                                                    whiteSpace: 'pre-wrap',
+                                                    color: '#8ce99a',
+                                                    maxHeight: '100px',
+                                                    overflow: 'auto'
+                                                }}>
+                                                    {change.to}
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                    <div style={{
+                                        padding: '0.5rem 0.75rem',
+                                        borderTop: '1px solid var(--border-primary)',
+                                        background: 'var(--bg-secondary)',
+                                        fontSize: '0.75rem',
+                                        color: 'var(--text-muted)'
+                                    }}>
+                                        Updated File: <span style={{ fontFamily: 'monospace', color: 'var(--text-primary)' }}>{seg.path}</span>
+                                    </div>
+                                </div>
+                            );
+                        } else {
+                            // Render FILE blocks with CollapsibleCodeBlock
+                            return (
+                                <CollapsibleCodeBlock
+                                    key={i}
+                                    path={seg.path}
+                                    code={seg.code}
+                                    isStreaming={isStreaming}
+                                    isNewFile={seg.isNew}
+                                    type={seg.blockType}
+                                />
+                            );
+                        }
+                    }
+
+                    return null;
+                })}
             </div>
         );
     };
 
-    // Auto-scroll
-    useEffect(() => {
-        // Use container scroll instead of scrollIntoView to avoid moving the implementation page
+    // Track if user is at bottom of chat (for smart auto-scroll)
+    const wasAtBottomRef = useRef(true);
+
+    // Update wasAtBottom when user scrolls
+    const handleChatScroll = () => {
         if (chatContainerRef.current) {
+            const { scrollTop, scrollHeight, clientHeight } = chatContainerRef.current;
+            // Consider "at bottom" if within 100px of the bottom
+            wasAtBottomRef.current = scrollHeight - scrollTop - clientHeight < 100;
+        }
+    };
+
+    // Smart Auto-scroll: only scroll if user was already at bottom
+    useEffect(() => {
+        if (chatContainerRef.current && wasAtBottomRef.current) {
             const { scrollHeight, clientHeight } = chatContainerRef.current;
             chatContainerRef.current.scrollTo({
                 top: scrollHeight - clientHeight,
@@ -1190,6 +1453,7 @@ export default function App() {
                 <div
                     ref={chatContainerRef}
                     className="custom-scrollbar"
+                    onScroll={handleChatScroll}
                     style={{ flex: 1, minHeight: 0, padding: '1rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}
                 >
                     {messages.map((msg, idx) => {
@@ -1320,9 +1584,7 @@ export default function App() {
                     padding: '1rem',
                     borderTop: '1px solid var(--border-primary)',
                     flexShrink: 0,
-                    background: 'var(--bg-secondary)',
-                    transition: 'all 0.2s ease-in-out',
-                    minHeight: isInputFocused ? '200px' : 'auto' // Extend upward on focus
+                    background: 'var(--bg-secondary)'
                 }}>
                     {/* Image Preview (only when image attached) */}
                     {attachedImage && (
@@ -1365,7 +1627,7 @@ export default function App() {
                         </div>
                     )}
 
-                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: isInputFocused ? 'flex-start' : 'center', height: '100%' }}>
+                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end' }}>
                         {/* Image Upload Button */}
                         {!attachedImage && (
                             <label style={{
@@ -1375,7 +1637,7 @@ export default function App() {
                                 padding: '0.5rem',
                                 color: 'var(--text-muted)',
                                 cursor: 'pointer',
-                                marginTop: isInputFocused ? '0.5rem' : '0'
+                                marginBottom: '6px'
                             }}>
                                 <input
                                     type="file"
@@ -1407,7 +1669,7 @@ export default function App() {
                         )}
 
                         <textarea
-                            className="input"
+                            className="input auto-expand-textarea"
                             placeholder={isStreaming ? "Generating..." : (attachedImage ? "Describe what you want to do with this image..." : "Enter instructions...")}
                             value={input}
                             onChange={(e) => setInput(e.target.value)}
@@ -1418,25 +1680,20 @@ export default function App() {
                                 }
                             }}
                             onFocus={() => setIsInputFocused(true)}
-                            onBlur={() => {
-                                // Delay blur to allow button clicks? No, just keep it simple.
-                                // Maybe close only if empty? 
-                                // User said "extend upward a bit when the user clicks on it".
-                                // Just toggle on focus/blur is fine.
-                                setIsInputFocused(false);
-                            }}
+                            onBlur={() => setIsInputFocused(false)}
                             disabled={isStreaming}
+                            rows={1}
                             style={{
                                 flex: 1,
                                 opacity: isStreaming ? 0.5 : 1,
-                                minHeight: isInputFocused ? '100%' : '38px',
                                 resize: 'none',
-                                fieldSizing: 'content',
-                                padding: '10px'
+                                padding: '10px 12px',
+                                lineHeight: '1.4',
+                                overflowY: 'hidden'
                             }}
                         />
 
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: isInputFocused ? '0.5rem' : '0' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '4px' }}>
                             {/* Token Usage Indicator */}
                             <div style={{ position: 'relative', width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }} title={`Context Usage: ${currentContextTokens.toLocaleString()} / ${CONTEXT_LIMIT.toLocaleString()} tokens`}>
                                 <svg viewBox="0 0 36 36" style={{ transform: 'rotate(-90deg)', width: '100%', height: '100%' }}>
@@ -1603,20 +1860,11 @@ export default function App() {
                                 // SandpackPreview iframe is inside.
                                 // The coordinates we get from postMessage are relative to the Iframe's viewport.
                                 // We need to add the iframe's offset on the screen.
-                                // Use `getBoundingClientRect` of the iframe container?
-                                top: contextMenu.y + 60, // approximate offset for header?
-                                // Actually, let's just center it or use a modal if coordinates are tricky.
-                                // NO, users want right click menu at location.
-                                // We need the iframe element to calculate offset.
-                                // It's hard to get the iframe ref from Sandpack easily.
-                                // Let's try to just use the coordinates + offset of the Preview Panel.
-                                // We can assume the preview panel starts at some X,Y.
-                                // But for now let's just use the coordinates passed. They are from the iframe.
-                                // If iframe is top:0 left:0 relative to screen (fullscreen preview), it's fine.
-                                // If preview is split screen, the iframe x is relative to iframe window.
-                                // So we need to add the offset of the preview panel.
-                                left: contextMenu.x + 400, // Width of Left Panel
-                                top: contextMenu.y + 50, // Height of Header
+                                // Position the context menu relative to the preview panel
+                                // The coordinates from iframe are relative to iframe viewport
+                                // Add left panel width (400px) and header height (50px) as offsets
+                                left: contextMenu.x + 400,
+                                top: contextMenu.y + 50,
                                 background: 'var(--bg-secondary)',
                                 border: '1px solid var(--border-primary)',
                                 borderRadius: '8px',
