@@ -139,6 +139,10 @@ export function Editor() {
     const [isDeployModalOpen, setIsDeployModalOpen] = useState(false);
     const [previewMode, setPreviewMode] = useState('desktop'); // desktop, tablet, mobile
     const [tabletLandscape, setTabletLandscape] = useState(false); // tablet orientation
+    const [viewportOverlay, setViewportOverlay] = useState({ show: false, text: '' });
+    const overlayTimeoutRef = useRef(null);
+
+
 
     // File State
     const [files, setFiles] = useState([]);
@@ -149,6 +153,9 @@ export function Editor() {
     const [messages, setMessages] = useState([
         { role: 'assistant', content: 'System initialized. Ready to build. describe your project requirements.' }
     ]);
+
+    // Derived State for Intro Layout
+    const hasStarted = messages.some(m => m.role === 'user');
     const [securityWarning, setSecurityWarning] = useState(null);
     const [isStreaming, setIsStreaming] = useState(false);
     const [fileOperations, setFileOperations] = useState({}); // { path: isNewFile }
@@ -314,6 +321,10 @@ export default function App() {
 
         setIsStreaming(false);
         setMessages(prev => [...prev, { role: 'system', content: 'Generation stopped by user. Auto-fix disabled until you send a new message.' }]);
+    };
+
+    const handleContinue = () => {
+        handleSend("Network connection lost. Please continue generating the response exactly from where you left off.");
     };
 
     const handleFeedback = async (index, rating) => {
@@ -687,7 +698,19 @@ export default function App() {
             }
             console.error(err);
             setIsStreaming(false);
-            setMessages(prev => [...prev, { role: 'system', content: 'Error connecting to AI Agent. ' + err.message }]);
+
+            // Mark the last message (which is likely the assistant's partial response) as errored
+            setMessages(prev => {
+                const newArr = [...prev];
+                const lastIdx = newArr.length - 1;
+                if (lastIdx >= 0 && newArr[lastIdx].role === 'assistant') {
+                    newArr[lastIdx] = { ...newArr[lastIdx], error: true, errorMessage: err.message };
+                } else {
+                    // Fallback if no assistant message to flag
+                    return [...prev, { role: 'system', content: 'Error connecting to AI Agent. ' + err.message }];
+                }
+                return newArr;
+            });
         }
     };
 
@@ -1141,7 +1164,7 @@ export default function App() {
 
         // 2. Parse content into ordered segments (text, file blocks, and progress blocks in sequence)
         // Combined regex to match both file blocks and progress blocks
-        const combinedRegex = /(\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)\[END\])|(<progress>([\s\S]*?)(?:<\/progress>|$))/g;
+        const combinedRegex = /(\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)(?:\[END\]|(?=\[(?:FILE|UPDATE):)|$))|(<progress>([\s\S]*?)(?:<\/progress>|$))/g;
         const segments = [];
         let lastIndex = 0;
         let match;
@@ -1384,6 +1407,25 @@ export default function App() {
         }
     }, [messages, isStreaming]);
 
+    // Viewport Overlay Effect
+    useEffect(() => {
+        let text = '';
+        if (previewMode === 'desktop') text = 'Desktop View';
+        else if (previewMode === 'tablet') text = `Tablet • ${tabletLandscape ? 'Landscape' : 'Portrait'}`;
+        else if (previewMode === 'mobile') text = 'Mobile View';
+
+        setViewportOverlay({ show: true, text });
+
+        if (overlayTimeoutRef.current) clearTimeout(overlayTimeoutRef.current);
+        overlayTimeoutRef.current = setTimeout(() => {
+            setViewportOverlay(prev => ({ ...prev, show: false }));
+        }, 1500);
+
+        return () => {
+            if (overlayTimeoutRef.current) clearTimeout(overlayTimeoutRef.current);
+        };
+    }, [previewMode, tabletLandscape]);
+
     return (
         <div style={{ display: 'flex', height: '100%', overflow: 'hidden' }}>
 
@@ -1393,34 +1435,123 @@ export default function App() {
                 height: '100%',
                 display: 'flex',
                 flexDirection: 'column',
-                borderRight: '1px solid var(--border-primary)',
                 background: 'var(--bg-secondary)',
-                overflow: 'hidden'
+                overflow: 'hidden',
+                transition: 'width 0.3s ease-in-out', // Smooth transition
+                ...(!hasStarted ? {
+                    width: '100%',
+                    borderRight: 'none'
+                } : {})
             }}>
-                {/* Header */}
-                <div style={{ padding: '1rem', borderBottom: '1px solid var(--border-primary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                {/* Header - Always at the top */}
+                {/* Intro Navigation (Hidden Header) */}
+                {!hasStarted && (
+                    <div style={{
+                        padding: '1rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'flex-start',
+                        flexShrink: 0,
+                    }}>
                         <button
-                            className="btn"
-                            style={{ padding: '0.25rem', marginRight: '0.5rem' }}
                             onClick={() => navigate('/')}
-                            title="Back to Projects"
+                            style={{
+                                background: 'transparent',
+                                border: 'none',
+                                color: 'var(--text-secondary)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.5rem',
+                                cursor: 'pointer',
+                                fontSize: '0.875rem',
+                                fontWeight: '500',
+                                padding: '0.5rem',
+                                borderRadius: '6px'
+                            }}
+                            className="hover:bg-gray-800"
                         >
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+                            Projects
                         </button>
-                        <span style={{ fontSize: '0.875rem', textTransform: 'uppercase', letterSpacing: '0.1em' }}>Agent Terminal</span>
                     </div>
-                    <div style={{ display: 'flex', gap: '0.5rem' }}>
-                        {/* Buttons removed as requested */}
+                )}
+
+                {/* Active Header (Standard) */}
+                {hasStarted && (
+                    <div style={{
+                        padding: '1rem',
+                        borderBottom: '1px solid var(--border-primary)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexShrink: 0, // Ensure header doesn't shrink
+                        transition: 'border-color 0.3s ease'
+                    }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                            <button
+                                className="btn"
+                                style={{ padding: '0.25rem', marginRight: '0.25rem' }}
+                                onClick={() => navigate('/')}
+                                title="Back to Projects"
+                            >
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+                            </button>
+                            <span style={{ fontSize: '0.875rem', textTransform: 'uppercase', letterSpacing: '0.1em' }}>Agent Terminal</span>
+                        </div>
                     </div>
-                </div>
+                )}
+
+                {/* Intro Spacer Top */}
+                {!hasStarted && <div style={{ flex: 1 }} />}
+
+                {/* Intro Logo Middle */}
+                {!hasStarted && (
+                    <div style={{
+                        display: 'flex',
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '1rem',
+                        opacity: 1,
+                        flexShrink: 0,
+                        marginBottom: '4rem' // Increased margin
+                    }}>
+                        <img
+                            src="/carbon-mvp-logo.png"
+                            alt="Carbon"
+                            style={{
+                                height: '64px',
+                                width: 'auto'
+                            }}
+                        />
+                        <h1 style={{
+                            fontSize: '2.5rem',
+                            fontWeight: '700',
+                            letterSpacing: '-0.02em',
+                            color: '#fff',
+                            marginBottom: 0,
+                            fontFamily: 'Inter, system-ui, sans-serif'
+                        }}>
+                            Carbon
+                        </h1>
+                    </div>
+                )}
+
 
                 {/* Messages Area */}
                 <div
                     ref={chatContainerRef}
                     className="custom-scrollbar"
                     onScroll={handleChatScroll}
-                    style={{ flex: 1, minHeight: 0, padding: '1rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}
+                    style={{
+                        flex: 1,
+                        minHeight: 0,
+                        padding: '1rem',
+                        overflowY: 'auto',
+                        display: hasStarted ? 'flex' : 'none', // Hide messages initially
+                        flexDirection: 'column',
+                        gap: '1rem'
+                    }}
                 >
                     {messages.map((msg, idx) => {
                         // Special rendering for Auto-Fix alerts
@@ -1483,6 +1614,45 @@ export default function App() {
                                     )}
                                 </p>
                                 {formatMessage(msg.content)}
+
+                                {/* Error / Continue UI */}
+                                {msg.error && (
+                                    <div style={{
+                                        marginTop: '0.75rem',
+                                        padding: '0.75rem',
+                                        background: 'rgba(255, 68, 68, 0.1)',
+                                        border: '1px solid #ff4444',
+                                        borderRadius: '8px',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '0.5rem'
+                                    }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#ff6666', fontSize: '0.8rem' }}>
+                                            <AlertTriangle size={16} />
+                                            <span>Generation interrupted: {msg.errorMessage || 'Connection lost'}</span>
+                                        </div>
+                                        <button
+                                            onClick={handleContinue}
+                                            style={{
+                                                alignSelf: 'flex-start',
+                                                background: '#ff4444',
+                                                color: 'white',
+                                                border: 'none',
+                                                padding: '0.4rem 0.8rem',
+                                                borderRadius: '4px',
+                                                fontSize: '0.8rem',
+                                                fontWeight: '500',
+                                                cursor: 'pointer',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '0.4rem'
+                                            }}
+                                            className="hover:bg-red-600"
+                                        >
+                                            <RotateCw size={14} /> Continue Generating
+                                        </button>
+                                    </div>
+                                )}
 
                                 {showFeedback && (
                                     <div style={{ marginTop: '0.5rem', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
@@ -1549,9 +1719,13 @@ export default function App() {
                 {/* Input Area */}
                 <div style={{
                     padding: '1rem',
-                    borderTop: '1px solid var(--border-primary)',
+                    borderTop: 'none',
                     flexShrink: 0,
-                    background: 'var(--bg-secondary)'
+                    background: hasStarted ? 'var(--bg-secondary)' : 'transparent',
+                    width: hasStarted ? '100%' : '600px', // Constrain width in intro mode
+                    maxWidth: '95%',
+                    alignSelf: hasStarted ? 'auto' : 'center', // Center input in intro
+                    transition: 'all 0.3s ease-in-out'
                 }}>
                     {/* Image Preview (only when image attached) */}
                     {attachedImage && (
@@ -1879,238 +2053,271 @@ export default function App() {
                         </div>
                     </div>
                 </div>
+
+                {/* Intro Spacer Bottom */}
+                {!hasStarted && <div style={{ flex: 1.5 }} />}
             </div>
 
+
+
             {/* RIGHT PANEL: PREVIEW */}
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'var(--bg-primary)', position: 'relative' }}>
+            {
+                hasStarted && (
+                    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: 'var(--bg-primary)', position: 'relative' }}>
 
-                {/* BLANK PREVIEW OVERLAY DURING GENERATION */}
-                {isStreaming && (
-                    <div style={{
-                        position: 'absolute',
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        backgroundColor: 'var(--bg-primary)',
-                        zIndex: 50,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: 'var(--text-muted)'
-                    }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
-                            <div className="animate-spin" style={{ width: '24px', height: '24px', border: '2px solid var(--accent-primary)', borderTopColor: 'transparent', borderRadius: '50%' }}></div>
-                            <span style={{ fontSize: '0.9rem' }}>Generating application...</span>
-                        </div>
-                    </div>
-                )}
-
-                {/* Toolbar */}
-                <div style={{ height: '50px', borderBottom: '1px solid var(--border-primary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 1rem' }}>
-
-                    {/* View Toggles */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <div style={{ display: 'flex', background: 'var(--bg-secondary)', padding: '2px', borderRadius: '6px', border: '1px solid var(--border-primary)' }}>
-                            <button
-                                onClick={() => setPreviewMode('desktop')}
-                                style={{
-                                    padding: '0.4rem',
-                                    background: previewMode === 'desktop' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
-                                    border: 'none',
-                                    borderRadius: '4px',
-                                    color: previewMode === 'desktop' ? 'var(--text-primary)' : 'var(--text-muted)',
-                                    cursor: 'pointer'
-                                }}
-                                title="Desktop View"
-                            >
-                                <Monitor size={16} />
-                            </button>
-                            <button
-                                onClick={() => setPreviewMode('tablet')}
-                                style={{
-                                    padding: '0.4rem',
-                                    background: previewMode === 'tablet' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
-                                    border: 'none',
-                                    borderRadius: '4px',
-                                    color: previewMode === 'tablet' ? 'var(--text-primary)' : 'var(--text-muted)',
-                                    cursor: 'pointer'
-                                }}
-                                title="Tablet View"
-                            >
-                                <Tablet size={16} />
-                            </button>
-                            <button
-                                onClick={() => setPreviewMode('mobile')}
-                                style={{
-                                    padding: '0.4rem',
-                                    background: previewMode === 'mobile' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
-                                    border: 'none',
-                                    borderRadius: '4px',
-                                    color: previewMode === 'mobile' ? 'var(--text-primary)' : 'var(--text-muted)',
-                                    cursor: 'pointer'
-                                }}
-                                title="Mobile View"
-                            >
-                                <Smartphone size={16} />
-                            </button>
-                        </div>
-                        {previewMode === 'tablet' && (
-                            <button
-                                onClick={() => setTabletLandscape(!tabletLandscape)}
-                                style={{
-                                    padding: '0.4rem',
-                                    background: tabletLandscape ? 'rgba(255, 255, 255, 0.1)' : 'var(--bg-secondary)',
-                                    border: '1px solid var(--border-primary)',
-                                    borderRadius: '6px',
-                                    color: tabletLandscape ? 'var(--text-primary)' : 'var(--text-muted)',
-                                    cursor: 'pointer',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '0.25rem'
-                                }}
-                                title={tabletLandscape ? "Switch to Portrait" : "Switch to Landscape"}
-                            >
-                                <RotateCw size={14} />
-                                <span style={{ fontSize: '0.7rem' }}>{tabletLandscape ? 'Landscape' : 'Portrait'}</span>
-                            </button>
+                        {/* BLANK PREVIEW OVERLAY DURING GENERATION */}
+                        {isStreaming && (
+                            <div style={{
+                                position: 'absolute',
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                backgroundColor: 'var(--bg-primary)',
+                                zIndex: 50,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                color: 'var(--text-muted)'
+                            }}>
+                                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
+                                    <div className="animate-spin" style={{ width: '24px', height: '24px', border: '2px solid var(--accent-primary)', borderTopColor: 'transparent', borderRadius: '50%' }}></div>
+                                    <span style={{ fontSize: '0.9rem' }}>Generating application...</span>
+                                </div>
+                            </div>
                         )}
-                    </div>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                        <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Status: <span style={{ color: status === 'LIVE' ? 'var(--accent-primary)' : 'var(--text-primary)' }}>{status}</span></span>
-                        <button
-                            className="btn btn-primary"
-                            style={{ fontSize: '0.75rem', padding: '0.4rem 0.8rem', opacity: status === 'DEPLOYING' ? 0.5 : 1 }}
-                            onClick={handleDeploy}
-                            disabled={status === 'DEPLOYING'}
-                        >
-                            <Upload size={14} style={{ marginRight: '0.25rem' }} /> {status === 'DEPLOYING' ? 'Deploying...' : 'Deploy'}
-                        </button>
-                    </div>
-                </div>
+                        {/* Toolbar */}
+                        <div style={{ height: '50px', borderBottom: '1px solid var(--border-primary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 1rem' }}>
 
-                {/* Preview Content */}
-                <div style={{
-                    flex: 1,
-                    overflow: previewMode === 'desktop' ? 'hidden' : 'auto',
-                    background: '#1e1e1e',
-                    display: 'flex',
-                    justifyContent: 'center',
-                    alignItems: previewMode === 'desktop' ? 'stretch' : 'flex-start',
-                    paddingTop: previewMode === 'desktop' ? '0' : '2rem',
-                    position: 'relative' // For Context Menu
-                }}>
-                    {/* Context Menu UI */}
-                    {contextMenu && (
-                        <div
-                            ref={contextMenuRef}
-                            style={{
-                                position: 'fixed', // Fixed to maintain position even if scrolled? Or Absolute? 
-                                // Event coordinates (clientX/Y) are viewport relative, so Fixed is best.
-                                // But since we are in an iframe message, we need to offset? 
-                                // Wait, clientX/Y from iframe are relative to IFRAME viewport.
-                                // We need to calculate position relative to the main window.
-                                // SandpackPreview iframe is inside.
-                                // The coordinates we get from postMessage are relative to the Iframe's viewport.
-                                // We need to add the iframe's offset on the screen.
-                                // Position the context menu relative to the preview panel
-                                // The coordinates from iframe are relative to iframe viewport
-                                // Add left panel width (400px) and header height (50px) as offsets
-                                left: contextMenu.x + 400,
-                                top: contextMenu.y + 50,
-                                background: 'var(--bg-secondary)',
-                                border: '1px solid var(--border-primary)',
-                                borderRadius: '8px',
-                                boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
-                                zIndex: 1000,
-                                minWidth: '150px',
-                                padding: '0.5rem 0'
-                            }}
-                        >
-                            <div style={{ padding: '0.5rem 1rem', borderBottom: '1px solid var(--border-primary)', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                {contextMenu.target.tagName}
+                            {/* View Toggles */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                <div style={{ display: 'flex', background: 'var(--bg-secondary)', padding: '2px', borderRadius: '6px', border: '1px solid var(--border-primary)' }}>
+                                    <button
+                                        onClick={() => setPreviewMode('desktop')}
+                                        style={{
+                                            padding: '0.4rem',
+                                            background: previewMode === 'desktop' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
+                                            border: 'none',
+                                            borderRadius: '4px',
+                                            color: previewMode === 'desktop' ? 'var(--text-primary)' : 'var(--text-muted)',
+                                            cursor: 'pointer'
+                                        }}
+                                        title="Desktop View"
+                                    >
+                                        <Monitor size={16} />
+                                    </button>
+                                    <button
+                                        onClick={() => setPreviewMode('tablet')}
+                                        style={{
+                                            padding: '0.4rem',
+                                            background: previewMode === 'tablet' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
+                                            border: 'none',
+                                            borderRadius: '4px',
+                                            color: previewMode === 'tablet' ? 'var(--text-primary)' : 'var(--text-muted)',
+                                            cursor: 'pointer'
+                                        }}
+                                        title="Tablet View"
+                                    >
+                                        <Tablet size={16} />
+                                    </button>
+                                    <button
+                                        onClick={() => setPreviewMode('mobile')}
+                                        style={{
+                                            padding: '0.4rem',
+                                            background: previewMode === 'mobile' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
+                                            border: 'none',
+                                            borderRadius: '4px',
+                                            color: previewMode === 'mobile' ? 'var(--text-primary)' : 'var(--text-muted)',
+                                            cursor: 'pointer'
+                                        }}
+                                        title="Mobile View"
+                                    >
+                                        <Smartphone size={16} />
+                                    </button>
+                                </div>
+                                {previewMode === 'tablet' && (
+                                    <button
+                                        onClick={() => setTabletLandscape(!tabletLandscape)}
+                                        style={{
+                                            padding: '0.4rem',
+                                            background: tabletLandscape ? 'rgba(255, 255, 255, 0.1)' : 'var(--bg-secondary)',
+                                            border: '1px solid var(--border-primary)',
+                                            borderRadius: '6px',
+                                            color: tabletLandscape ? 'var(--text-primary)' : 'var(--text-muted)',
+                                            cursor: 'pointer',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.25rem'
+                                        }}
+                                        title={tabletLandscape ? "Switch to Portrait" : "Switch to Landscape"}
+                                    >
+                                        <RotateCw size={14} />
+                                        <span style={{ fontSize: '0.7rem' }}>{tabletLandscape ? 'Landscape' : 'Portrait'}</span>
+                                    </button>
+                                )}
                             </div>
 
-                            <button
-                                onClick={handleTargetElement}
-                                style={{ display: 'block', width: '100%', textAlign: 'left', padding: '0.5rem 1rem', background: 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontSize: '0.875rem' }}
-                                className="hover:bg-gray-700"
-                            >
-                                🎯 Target Element
-                            </button>
-
-                            {(contextMenu.target.isImage || contextMenu.target.tagName === 'IMG') && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+                                <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Status: <span style={{ color: status === 'LIVE' ? 'var(--accent-primary)' : 'var(--text-primary)' }}>{status}</span></span>
                                 <button
-                                    onClick={handleReplaceImageClick}
-                                    style={{ display: 'block', width: '100%', textAlign: 'left', padding: '0.5rem 1rem', background: 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontSize: '0.875rem' }}
-                                    className="hover:bg-gray-700"
+                                    className="btn btn-primary"
+                                    style={{ fontSize: '0.75rem', padding: '0.4rem 0.8rem', opacity: status === 'DEPLOYING' ? 0.5 : 1 }}
+                                    onClick={handleDeploy}
+                                    disabled={status === 'DEPLOYING'}
                                 >
-                                    🖼️ Replace Image
+                                    <Upload size={14} style={{ marginRight: '0.25rem' }} /> {status === 'DEPLOYING' ? 'Deploying...' : 'Deploy'}
                                 </button>
+                            </div>
+                        </div>
+
+                        {/* Preview Content */}
+                        <div style={{
+                            flex: 1,
+                            overflow: previewMode === 'desktop' ? 'hidden' : 'auto',
+                            background: '#1e1e1e',
+                            display: 'flex',
+                            justifyContent: 'center',
+                            alignItems: previewMode === 'desktop' ? 'stretch' : 'flex-start',
+                            paddingTop: previewMode === 'desktop' ? '0' : '2rem',
+                            position: 'relative' // For Context Menu
+                        }}>
+                            {/* Viewport Overlay */}
+                            <div style={{
+                                position: 'absolute',
+                                top: '50%',
+                                left: '50%',
+                                transform: 'translate(-50%, -50%)',
+                                background: 'rgba(0, 0, 0, 0.75)',
+                                color: 'white',
+                                padding: '0.75rem 1.5rem',
+                                borderRadius: '8px',
+                                pointerEvents: 'none',
+                                opacity: viewportOverlay.show ? 1 : 0,
+                                transition: 'opacity 0.3s ease-in-out',
+                                zIndex: 100,
+                                backdropFilter: 'blur(4px)',
+                                fontSize: '0.9rem',
+                                fontWeight: '500',
+                                letterSpacing: '0.02em',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.5rem',
+                                boxShadow: '0 4px 12px rgba(0,0,0,0.2)'
+                            }}>
+                                {viewportOverlay.text}
+                            </div>
+
+                            {/* Context Menu UI */}
+                            {contextMenu && (
+                                <div
+                                    ref={contextMenuRef}
+                                    style={{
+                                        position: 'fixed', // Fixed to maintain position even if scrolled? Or Absolute? 
+                                        // Event coordinates (clientX/Y) are viewport relative, so Fixed is best.
+                                        // But since we are in an iframe message, we need to offset? 
+                                        // Wait, clientX/Y from iframe are relative to IFRAME viewport.
+                                        // We need to calculate position relative to the main window.
+                                        // SandpackPreview iframe is inside.
+                                        // The coordinates we get from postMessage are relative to the Iframe's viewport.
+                                        // We need to add the iframe's offset on the screen.
+                                        // Position the context menu relative to the preview panel
+                                        // The coordinates from iframe are relative to iframe viewport
+                                        // Add left panel width (400px) and header height (50px) as offsets
+                                        left: contextMenu.x + 400,
+                                        top: contextMenu.y + 50,
+                                        background: 'var(--bg-secondary)',
+                                        border: '1px solid var(--border-primary)',
+                                        borderRadius: '8px',
+                                        boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                                        zIndex: 1000,
+                                        minWidth: '150px',
+                                        padding: '0.5rem 0'
+                                    }}
+                                >
+                                    <div style={{ padding: '0.5rem 1rem', borderBottom: '1px solid var(--border-primary)', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                        {contextMenu.target.tagName}
+                                    </div>
+
+                                    <button
+                                        onClick={handleTargetElement}
+                                        style={{ display: 'block', width: '100%', textAlign: 'left', padding: '0.5rem 1rem', background: 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontSize: '0.875rem' }}
+                                        className="hover:bg-gray-700"
+                                    >
+                                        🎯 Target Element
+                                    </button>
+
+                                    {(contextMenu.target.isImage || contextMenu.target.tagName === 'IMG') && (
+                                        <button
+                                            onClick={handleReplaceImageClick}
+                                            style={{ display: 'block', width: '100%', textAlign: 'left', padding: '0.5rem 1rem', background: 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontSize: '0.875rem' }}
+                                            className="hover:bg-gray-700"
+                                        >
+                                            🖼️ Replace Image
+                                        </button>
+                                    )}
+
+                                    {(contextMenu.target.isVideo || contextMenu.target.tagName === 'VIDEO') && (
+                                        <button
+                                            onClick={handleReplaceVideoClick}
+                                            style={{ display: 'block', width: '100%', textAlign: 'left', padding: '0.5rem 1rem', background: 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontSize: '0.875rem' }}
+                                            className="hover:bg-gray-700"
+                                        >
+                                            🎥 Replace Video
+                                        </button>
+                                    )}
+                                </div>
                             )}
 
-                            {(contextMenu.target.isVideo || contextMenu.target.tagName === 'VIDEO') && (
-                                <button
-                                    onClick={handleReplaceVideoClick}
-                                    style={{ display: 'block', width: '100%', textAlign: 'left', padding: '0.5rem 1rem', background: 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontSize: '0.875rem' }}
-                                    className="hover:bg-gray-700"
-                                >
-                                    🎥 Replace Video
-                                </button>
-                            )}
-                        </div>
-                    )}
+                            {/* Hidden Input for Context Menu Upload */}
+                            <input
+                                type="file"
+                                ref={hiddenFileInputRef}
+                                style={{ display: 'none' }}
+                                accept="image/*"
+                                onChange={handleImageUpload}
+                            />
 
-                    {/* Hidden Input for Context Menu Upload */}
-                    <input
-                        type="file"
-                        ref={hiddenFileInputRef}
-                        style={{ display: 'none' }}
-                        accept="image/*"
-                        onChange={handleImageUpload}
-                    />
+                            {loadingFiles ? (
+                                <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                    <Loader className="animate-spin" color="var(--accent-primary)" />
+                                </div>
+                            ) : (
+                                (() => {
+                                    // 1. Normalize files to start with /
+                                    const mappedFiles = files.reduce((acc, f) => {
+                                        const key = f.path.startsWith('/') ? f.path : `/${f.path}`;
+                                        acc[key] = f.content;
+                                        return acc;
+                                    }, {});
 
-                    {loadingFiles ? (
-                        <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                            <Loader className="animate-spin" color="var(--accent-primary)" />
-                        </div>
-                    ) : (
-                        (() => {
-                            // 1. Normalize files to start with /
-                            const mappedFiles = files.reduce((acc, f) => {
-                                const key = f.path.startsWith('/') ? f.path : `/${f.path}`;
-                                acc[key] = f.content;
-                                return acc;
-                            }, {});
+                                    // Inject Preview Tools
+                                    mappedFiles['/src/preview-tools.js'] = PREVIEW_TOOLS_CODE;
 
-                            // Inject Preview Tools
-                            mappedFiles['/src/preview-tools.js'] = PREVIEW_TOOLS_CODE;
+                                    // 2. Scaffolding Defaults
+                                    const hasApp = mappedFiles['/src/App.jsx'] || mappedFiles['/src/App.js'] || mappedFiles['/src/App.tsx'];
+                                    if (!hasApp) {
+                                        mappedFiles['/src/App.jsx'] = `import React from 'react';\nexport default function App() {\n  return (\n    <div style={{ \n      height: '100vh', \n      width: '100vw', \n      display: 'flex', \n      alignItems: 'center', \n      justifyContent: 'center', \n      backgroundColor: '#2D2D2D', \n      color: '#888', \n      fontFamily: 'sans-serif' \n    }}>\n      <h1>Waiting for user...</h1>\n    </div>\n  );\n}`;
+                                    }
+                                    if (!mappedFiles['/src/index.css']) {
+                                        mappedFiles['/src/index.css'] = `@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\nbody {\n  margin: 0;\n  font-family: system-ui, -apple-system, sans-serif;\n  background: #111;\n  color: #fff;\n}`;
+                                    }
 
-                            // 2. Scaffolding Defaults
-                            const hasApp = mappedFiles['/src/App.jsx'] || mappedFiles['/src/App.js'] || mappedFiles['/src/App.tsx'];
-                            if (!hasApp) {
-                                mappedFiles['/src/App.jsx'] = `import React from 'react';\nexport default function App() {\n  return (\n    <div style={{ \n      height: '100vh', \n      width: '100vw', \n      display: 'flex', \n      alignItems: 'center', \n      justifyContent: 'center', \n      backgroundColor: '#2D2D2D', \n      color: '#888', \n      fontFamily: 'sans-serif' \n    }}>\n      <h1>Waiting for user...</h1>\n    </div>\n  );\n}`;
-                            }
-                            if (!mappedFiles['/src/index.css']) {
-                                mappedFiles['/src/index.css'] = `@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\nbody {\n  margin: 0;\n  font-family: system-ui, -apple-system, sans-serif;\n  background: #111;\n  color: #fff;\n}`;
-                            }
+                                    // 3. Extract custom dependencies from package.json if present
+                                    let customDependencies = {};
+                                    if (mappedFiles['/package.json']) {
+                                        try {
+                                            const pkg = JSON.parse(mappedFiles['/package.json']);
+                                            customDependencies = pkg.dependencies || {};
+                                            // Remove package.json from files as Sandpack handles deps via customSetup
+                                            delete mappedFiles['/package.json'];
+                                        } catch (e) {
+                                            console.error('Error parsing package.json:', e);
+                                        }
+                                    }
 
-                            // 3. Extract custom dependencies from package.json if present
-                            let customDependencies = {};
-                            if (mappedFiles['/package.json']) {
-                                try {
-                                    const pkg = JSON.parse(mappedFiles['/package.json']);
-                                    customDependencies = pkg.dependencies || {};
-                                    // Remove package.json from files as Sandpack handles deps via customSetup
-                                    delete mappedFiles['/package.json'];
-                                } catch (e) {
-                                    console.error('Error parsing package.json:', e);
-                                }
-                            }
-
-                            const hasCss = !!mappedFiles['/src/index.css'];
-                            const entryFile = `import React, { StrictMode } from "react";
+                                    const hasCss = !!mappedFiles['/src/index.css'];
+                                    const entryFile = `import React, { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 ${hasCss ? 'import "./src/index.css";' : ''}
 import "./src/preview-tools.js"; // Inject tools
@@ -2123,101 +2330,103 @@ root.render(
   </StrictMode>
 );`;
 
-                            const sandpackFiles = {
-                                ...mappedFiles,
-                                '/index.js': entryFile,
-                            };
+                                    const sandpackFiles = {
+                                        ...mappedFiles,
+                                        '/index.js': entryFile,
+                                    };
 
-                            // Force remount when previewKey changes to ensure fresh state
-                            // We use the `key` prop on SandpackProvider.
-                            // Also disable OpenInCodeSandbox to avoid "allow-presentation" and "Fullscreen" policy errors
-                            return (
-                                <div className={previewMode === 'desktop' ? 'sandpack-fullscreen' : ''} style={{ width: previewMode === 'desktop' ? '100%' : 'auto', height: previewMode === 'desktop' ? '100%' : 'auto', display: previewMode === 'desktop' ? 'flex' : 'block', flexDirection: 'column', minHeight: 0 }}>
-                                    <SandpackProvider
-                                        key={previewKey}
-                                        template="react"
-                                        theme="dark"
-                                        files={sandpackFiles}
-                                        customSetup={{
-                                            dependencies: customDependencies
-                                        }}
-                                        options={{
-                                            visibleFiles: ['/src/App.jsx', '/src/index.css', '/src/components/Header.jsx'],
-                                            activeFile: '/src/App.jsx',
-                                        }}
-                                    >
-                                        <SandpackLayout style={{
-                                            flex: previewMode === 'desktop' ? 1 : 'none',
-                                            minHeight: previewMode === 'desktop' ? 0 : 'auto',
-                                            height: previewMode === 'desktop' ? '100%' : 'auto',
-                                            width: previewMode === 'desktop' ? '100%' : (previewMode === 'tablet' ? (tabletLandscape ? '1024px' : '768px') : '375px'),
-                                            aspectRatio: previewMode === 'desktop' ? 'auto' : (previewMode === 'tablet' ? (tabletLandscape ? '1024/768' : '768/1024') : '375/667'),
-                                            border: previewMode === 'desktop' ? 'none' : '1px solid #333',
-                                            borderRadius: previewMode === 'desktop' ? 0 : '12px',
-                                            overflow: 'hidden', // Ensure border radius clips content
-                                            margin: previewMode === 'desktop' ? '0' : '0 auto', // Center if not desktop
-                                            display: 'flex',
-                                            flexDirection: 'column',
-                                        }}>
-                                            <SandpackPreview
-                                                style={{ height: '100%', flex: 1 }}
-                                                showOpenInCodeSandbox={false}
-                                                showRefreshButton={true}
-                                                showRestartButton={true}
-                                                // Prevent some external connection attempts that cause console errors
-                                                actionsChildren={<></>}
-                                            />
-                                        </SandpackLayout>
-                                    </SandpackProvider>
-                                </div>
-                            );
-                        })()
-                    )}
+                                    // Force remount when previewKey changes to ensure fresh state
+                                    // We use the `key` prop on SandpackProvider.
+                                    // Also disable OpenInCodeSandbox to avoid "allow-presentation" and "Fullscreen" policy errors
+                                    return (
+                                        <div className={previewMode === 'desktop' ? 'sandpack-fullscreen' : ''} style={{ width: previewMode === 'desktop' ? '100%' : 'auto', height: previewMode === 'desktop' ? '100%' : 'auto', display: previewMode === 'desktop' ? 'flex' : 'block', flexDirection: 'column', minHeight: 0 }}>
+                                            <SandpackProvider
+                                                key={previewKey}
+                                                template="react"
+                                                theme="dark"
+                                                files={sandpackFiles}
+                                                customSetup={{
+                                                    dependencies: customDependencies
+                                                }}
+                                                options={{
+                                                    visibleFiles: ['/src/App.jsx', '/src/index.css', '/src/components/Header.jsx'],
+                                                    activeFile: '/src/App.jsx',
+                                                }}
+                                            >
+                                                <SandpackLayout style={{
+                                                    flex: previewMode === 'desktop' ? 1 : 'none',
+                                                    minHeight: previewMode === 'desktop' ? 0 : 'auto',
+                                                    height: previewMode === 'desktop' ? '100%' : 'auto',
+                                                    width: previewMode === 'desktop' ? '100%' : (previewMode === 'tablet' ? (tabletLandscape ? '1024px' : '768px') : '375px'),
+                                                    aspectRatio: previewMode === 'desktop' ? 'auto' : (previewMode === 'tablet' ? (tabletLandscape ? '1024/768' : '768/1024') : '375/667'),
+                                                    border: previewMode === 'desktop' ? 'none' : '1px solid #333',
+                                                    borderRadius: previewMode === 'desktop' ? 0 : '12px',
+                                                    overflow: 'hidden', // Ensure border radius clips content
+                                                    margin: previewMode === 'desktop' ? '0' : '0 auto', // Center if not desktop
+                                                    display: 'flex',
+                                                    flexDirection: 'column',
+                                                }}>
+                                                    <SandpackPreview
+                                                        style={{ height: '100%', flex: 1 }}
+                                                        showOpenInCodeSandbox={false}
+                                                        showRefreshButton={true}
+                                                        showRestartButton={true}
+                                                        // Prevent some external connection attempts that cause console errors
+                                                        actionsChildren={<></>}
+                                                    />
+                                                </SandpackLayout>
+                                            </SandpackProvider>
+                                        </div>
+                                    );
+                                })()
+                            )}
 
-                    {/* Preview Loading Overlay */}
-                    {isStreaming && (
-                        <div style={{
-                            position: 'absolute',
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            background: 'rgba(0,0,0,0.7)',
-                            backdropFilter: 'blur(2px)',
-                            zIndex: 50,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            color: 'var(--accent-primary)',
-                            borderRadius: previewMode === 'desktop' ? 0 : '12px',
-                        }}>
-                            <Loader className="animate-spin" size={32} />
-                            <span style={{
-                                marginTop: '1rem',
-                                fontWeight: 'bold',
-                                animation: 'pulse 2s infinite'
-                            }}>
-                                Making changes...
-                            </span>
-                            <style>{`
+                            {/* Preview Loading Overlay */}
+                            {isStreaming && (
+                                <div style={{
+                                    position: 'absolute',
+                                    top: 0,
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                    background: 'rgba(0,0,0,0.7)',
+                                    backdropFilter: 'blur(2px)',
+                                    zIndex: 50,
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    color: 'var(--accent-primary)',
+                                    borderRadius: previewMode === 'desktop' ? 0 : '12px',
+                                }}>
+                                    <Loader className="animate-spin" size={32} />
+                                    <span style={{
+                                        marginTop: '1rem',
+                                        fontWeight: 'bold',
+                                        animation: 'pulse 2s infinite'
+                                    }}>
+                                        Making changes...
+                                    </span>
+                                    <style>{`
                                 @keyframes pulse {
                                     0%, 100% { opacity: 1; }
                                     50% { opacity: 0.5; }
                                 }
                             `}</style>
+                                </div>
+                            )}
                         </div>
-                    )}
-                </div>
-                {/* Deployment Modal */}
-                <DeploymentModal
-                    isOpen={isDeployModalOpen}
-                    onClose={() => setIsDeployModalOpen(false)}
-                    projectId={id}
-                    files={files}
-                />
-            </div>
-        </div>
+                        {/* Deployment Modal */}
+                        <DeploymentModal
+                            isOpen={isDeployModalOpen}
+                            onClose={() => setIsDeployModalOpen(false)}
+                            projectId={id}
+                            files={files}
+                        />
+                    </div>
+                )
+            }
+        </div >
     );
 }
 
