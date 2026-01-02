@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, StopCircle, Undo, ThumbsUp, ThumbsDown } from 'lucide-react';
+import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, StopCircle, Undo, ThumbsUp, ThumbsDown, Image as ImageIcon, ChevronDown } from 'lucide-react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../components/AuthProvider';
@@ -160,6 +160,8 @@ export function Editor() {
     // Image support
     const [attachedImage, setAttachedImage] = useState(null);
     const [projectModel, setProjectModel] = useState('qwen.qwen3-next-80b-a3b');
+    const [chatMode, setChatMode] = useState('planning'); // 'planning' | 'fast'
+    const [isModeDropdownOpen, setIsModeDropdownOpen] = useState(false);
 
     // Context Menu State
     const [contextMenu, setContextMenu] = useState(null);
@@ -522,7 +524,8 @@ export default function App() {
                 projectId: id,
                 files: payloadFiles,
                 model: modelToUse,
-                image: attachedImage?.base64
+                image: attachedImage?.base64,
+                mode: chatMode
             };
 
             let jsonString = JSON.stringify(payload);
@@ -1243,9 +1246,29 @@ export default function App() {
                 {/* THINKING BLOCK */}
                 {thinking && (
                     <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', borderLeft: '2px solid var(--border-primary)', paddingLeft: '0.5rem' }}>
-                        <details open={isStreaming && !content.includes('</thinking>')}>
-                            <summary style={{ cursor: 'pointer', opacity: 0.8, userSelect: 'none' }}>Thinking Process</summary>
-                            <div style={{ marginTop: '0.25rem', whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: '0.75rem', opacity: 0.9, background: 'rgba(0,0,0,0.1)', padding: '0.5rem', borderRadius: '4px' }}>
+                        <details>
+                            <summary style={{ cursor: 'pointer', opacity: 0.8, userSelect: 'none', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                <span>Thinking Process</span>
+                                {isStreaming && !content.includes('</thinking>') && (
+                                    <span className="thinking-ellipsis" style={{ color: 'var(--accent-primary)', minWidth: '1.5em' }}></span>
+                                )}
+                            </summary>
+                            <div
+                                className={isStreaming && !content.includes('</thinking>') ? 'thinking-shimmer' : ''}
+                                style={{
+                                    marginTop: '0.25rem',
+                                    whiteSpace: 'pre-wrap',
+                                    fontFamily: 'monospace',
+                                    fontSize: '0.75rem',
+                                    opacity: 0.9,
+                                    background: 'rgba(0,0,0,0.1)',
+                                    padding: '0.5rem',
+                                    borderRadius: '4px',
+                                    maxHeight: '200px',
+                                    overflowY: 'auto',
+                                    overscrollBehavior: 'contain' /* Prevents scroll from affecting parent */
+                                }}
+                            >
                                 {thinking}
                             </div>
                         </details>
@@ -1305,74 +1328,16 @@ export default function App() {
 
                     if (seg.type === 'file') {
                         if (seg.blockType === 'UPDATE' && seg.changes) {
-                            // Render UPDATE blocks with diff-style view
+                            // Render UPDATE blocks with CollapsibleCodeBlock
                             return (
-                                <div key={i} style={{
-                                    background: 'var(--bg-tertiary)',
-                                    border: '1px solid var(--border-primary)',
-                                    overflow: 'hidden'
-                                }}>
-                                    <div style={{
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: '0.5rem',
-                                        padding: '0.5rem 0.75rem',
-                                        background: 'var(--bg-secondary)',
-                                        borderBottom: '1px solid var(--border-primary)'
-                                    }}>
-                                        <div style={{
-                                            width: '8px',
-                                            height: '8px',
-                                            borderRadius: '50%',
-                                            background: '#ffaa00'
-                                        }} />
-                                        <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                                            Modified {seg.path.split('/').pop()}
-                                        </span>
-                                    </div>
-                                    <div style={{ padding: '0.75rem', fontSize: '0.8rem' }}>
-                                        {seg.changes.map((change, j) => (
-                                            <div key={j} style={{ marginBottom: j < seg.changes.length - 1 ? '0.75rem' : 0 }}>
-                                                <div style={{
-                                                    background: 'rgba(255, 100, 100, 0.1)',
-                                                    borderLeft: '3px solid #ff6b6b',
-                                                    padding: '0.5rem',
-                                                    marginBottom: '0.25rem',
-                                                    fontFamily: 'monospace',
-                                                    fontSize: '0.75rem',
-                                                    whiteSpace: 'pre-wrap',
-                                                    color: '#ff8a8a',
-                                                    maxHeight: '100px',
-                                                    overflow: 'auto'
-                                                }}>
-                                                    {change.from}
-                                                </div>
-                                                <div style={{
-                                                    background: 'rgba(100, 255, 100, 0.1)',
-                                                    borderLeft: '3px solid #69db7c',
-                                                    padding: '0.5rem',
-                                                    fontFamily: 'monospace',
-                                                    fontSize: '0.75rem',
-                                                    whiteSpace: 'pre-wrap',
-                                                    color: '#8ce99a',
-                                                    maxHeight: '100px',
-                                                    overflow: 'auto'
-                                                }}>
-                                                    {change.to}
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                    <div style={{
-                                        padding: '0.5rem 0.75rem',
-                                        borderTop: '1px solid var(--border-primary)',
-                                        background: 'var(--bg-secondary)',
-                                        fontSize: '0.75rem',
-                                        color: 'var(--text-muted)'
-                                    }}>
-                                        Updated File: <span style={{ fontFamily: 'monospace', color: 'var(--text-primary)' }}>{seg.path}</span>
-                                    </div>
-                                </div>
+                                <CollapsibleCodeBlock
+                                    key={i}
+                                    path={seg.path}
+                                    changes={seg.changes}
+                                    isStreaming={isStreaming}
+                                    isNewFile={false}
+                                    type="UPDATE"
+                                />
                             );
                         } else {
                             // Render FILE blocks with CollapsibleCodeBlock
@@ -1491,7 +1456,8 @@ export default function App() {
                                 background: msg.role === 'user' ? 'rgba(119, 123, 214, 0.15)' : 'var(--bg-tertiary)',
                                 border: `1px solid ${msg.role === 'user' ? 'rgba(119, 123, 214, 0.3)' : 'var(--border-primary)'} `,
                                 fontSize: '0.875rem',
-                                position: 'relative' // For feedback positioning if needed
+                                position: 'relative', // For feedback positioning if needed
+                                borderRadius: '12px' // Rounder message bubbles
                             }}>
                                 <p style={{ marginBottom: '0.25rem', fontSize: '0.7rem', textTransform: 'uppercase', color: '#ffffff', display: 'flex', justifyContent: 'space-between' }}>
                                     <span>{msg.role}</span>
@@ -1595,12 +1561,13 @@ export default function App() {
                             padding: '0.5rem',
                             background: 'var(--bg-tertiary)',
                             marginBottom: '0.5rem',
-                            border: '1px solid var(--border-primary)'
+                            border: '1px solid var(--border-primary)',
+                            borderRadius: '8px'
                         }}>
                             <img
                                 src={attachedImage.base64}
                                 alt="Preview"
-                                style={{ width: '40px', height: '40px', objectFit: 'cover' }}
+                                style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '4px' }}
                             />
                             <span style={{
                                 fontSize: '0.75rem',
@@ -1627,50 +1594,133 @@ export default function App() {
                         </div>
                     )}
 
-                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end' }}>
-                        {/* Image Upload Button */}
-                        {!attachedImage && (
-                            <label style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                padding: '0.5rem',
-                                color: 'var(--text-muted)',
-                                cursor: 'pointer',
-                                marginBottom: '6px'
-                            }}>
-                                <input
-                                    type="file"
-                                    accept="image/*"
-                                    onChange={(e) => {
-                                        const file = e.target.files?.[0];
-                                        if (file && file.type.startsWith('image/')) {
-                                            const reader = new FileReader();
-                                            reader.onload = (ev) => {
-                                                setAttachedImage({
-                                                    base64: ev.target.result,
-                                                    name: file.name,
-                                                    type: file.type,
-                                                    size: file.size
-                                                });
-                                            };
-                                            reader.readAsDataURL(file);
-                                        }
-                                        e.target.value = '';
-                                    }}
-                                    style={{ display: 'none' }}
-                                />
-                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                                    <circle cx="8.5" cy="8.5" r="1.5" />
-                                    <polyline points="21 15 16 10 5 21" />
-                                </svg>
-                            </label>
-                        )}
+                    <div style={{
+                        display: 'flex',
+                        alignItems: 'center', // Changed to center for better alignment
+                        background: '#1a1a1a', // Dark background for container
+                        border: '1px solid var(--border-primary)',
+                        borderRadius: '12px', // Rounder container
+                        padding: '0.5rem',
+                        gap: '0.5rem',
+                        position: 'relative' // For dropdown
+                    }}>
+                        {/* 1. Image Upload Button (Replaces +) */}
+                        <label style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            padding: '0.5rem',
+                            color: 'var(--text-muted)',
+                            cursor: 'pointer',
+                            borderRadius: '6px'
+                        }} className="hover:bg-gray-800">
+                            <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (file && file.type.startsWith('image/')) {
+                                        const reader = new FileReader();
+                                        reader.onload = (ev) => {
+                                            setAttachedImage({
+                                                base64: ev.target.result,
+                                                name: file.name,
+                                                type: file.type,
+                                                size: file.size
+                                            });
+                                        };
+                                        reader.readAsDataURL(file);
+                                    }
+                                    e.target.value = '';
+                                }}
+                                style={{ display: 'none' }}
+                            />
+                            <ImageIcon size={20} />
+                        </label>
 
+                        {/* 2. Mode Selector (Planning vs Fast) */}
+                        <div style={{ position: 'relative' }}>
+                            <button
+                                onClick={() => setIsModeDropdownOpen(!isModeDropdownOpen)}
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.25rem',
+                                    background: 'transparent',
+                                    border: 'none',
+                                    color: 'var(--text-secondary)',
+                                    fontSize: '0.85rem',
+                                    cursor: 'pointer',
+                                    padding: '0.5rem',
+                                    borderRadius: '6px',
+                                    fontWeight: '500'
+                                }}
+                                className="hover:bg-gray-800"
+                            >
+                                {chatMode === 'planning' ? 'Planning' : 'Fast'}
+                                <ChevronDown size={14} style={{ opacity: 0.7 }} />
+                            </button>
+
+                            {/* Dropdown Menu */}
+                            {isModeDropdownOpen && (
+                                <div style={{
+                                    position: 'absolute',
+                                    bottom: '100%',
+                                    left: 0,
+                                    marginBottom: '0.5rem',
+                                    background: '#252525',
+                                    border: '1px solid var(--border-primary)',
+                                    borderRadius: '8px',
+                                    boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                                    zIndex: 100,
+                                    minWidth: '200px',
+                                    overflow: 'hidden'
+                                }}>
+                                    <button
+                                        onClick={() => { setChatMode('planning'); setIsModeDropdownOpen(false); }}
+                                        style={{
+                                            display: 'block',
+                                            width: '100%',
+                                            textAlign: 'left',
+                                            padding: '0.75rem 1rem',
+                                            background: chatMode === 'planning' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
+                                            border: 'none',
+                                            borderBottom: '1px solid var(--border-primary)',
+                                            color: chatMode === 'planning' ? 'var(--accent-primary)' : 'var(--text-primary)',
+                                            cursor: 'pointer',
+                                            fontSize: '0.9rem'
+                                        }}
+                                        className="hover:bg-gray-700"
+                                    >
+                                        <div style={{ fontWeight: '600' }}>Planning <span style={{ fontSize: '0.75rem', opacity: 0.7, marginLeft: '0.25rem' }}>(Recommended)</span></div>
+                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>Detailed thought process & progress tracking</div>
+                                    </button>
+                                    <button
+                                        onClick={() => { setChatMode('fast'); setIsModeDropdownOpen(false); }}
+                                        style={{
+                                            display: 'block',
+                                            width: '100%',
+                                            textAlign: 'left',
+                                            padding: '0.75rem 1rem',
+                                            background: chatMode === 'fast' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
+                                            border: 'none',
+                                            color: chatMode === 'fast' ? 'var(--accent-primary)' : 'var(--text-primary)',
+                                            cursor: 'pointer',
+                                            fontSize: '0.9rem'
+                                        }}
+                                        className="hover:bg-gray-700"
+                                    >
+                                        <div style={{ fontWeight: '600' }}>Fast</div>
+                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>Skips planning for quicker code generation</div>
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* 3. Text Input */}
                         <textarea
                             className="input auto-expand-textarea"
-                            placeholder={isStreaming ? "Generating..." : (attachedImage ? "Describe what you want to do with this image..." : "Enter instructions...")}
+                            placeholder={isStreaming ? "Generating..." : "Ask away!"}
                             value={input}
                             onChange={(e) => setInput(e.target.value)}
                             onKeyDown={(e) => {
@@ -1687,15 +1737,21 @@ export default function App() {
                                 flex: 1,
                                 opacity: isStreaming ? 0.5 : 1,
                                 resize: 'none',
-                                padding: '10px 12px',
-                                lineHeight: '1.4',
-                                overflowY: 'hidden'
+                                padding: '8px 0', // Reduced padding since container provides it
+                                lineHeight: '1.5',
+                                overflowY: 'hidden',
+                                background: 'transparent', // Transparent to blend with container
+                                border: 'none',
+                                outline: 'none',
+                                minHeight: '24px',
+                                color: 'var(--text-primary)'
                             }}
                         />
 
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '4px' }}>
-                            {/* Token Usage Indicator */}
-                            <div style={{ position: 'relative', width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }} title={`Context Usage: ${currentContextTokens.toLocaleString()} / ${CONTEXT_LIMIT.toLocaleString()} tokens`}>
+                        {/* 4. Token & Send Button */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                            {/* Token Usage Indicator (Subtle) */}
+                            <div style={{ position: 'relative', width: '20px', height: '20px', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0.5 }} title={`Context Usage: ${currentContextTokens.toLocaleString()} / ${CONTEXT_LIMIT.toLocaleString()} tokens`}>
                                 <svg viewBox="0 0 36 36" style={{ transform: 'rotate(-90deg)', width: '100%', height: '100%' }}>
                                     <path
                                         d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
@@ -1713,13 +1769,46 @@ export default function App() {
                                 </svg>
                             </div>
 
+                            {/* Mic Removed */}
+
+                            {/* Send Button */}
                             {isStreaming ? (
-                                <button className="btn btn-primary" onClick={handleStop} style={{ padding: '0 0.8rem', background: '#ff4444', height: '36px' }}>
-                                    <StopCircle size={18} />
+                                <button
+                                    onClick={handleStop}
+                                    style={{
+                                        background: '#333', // Dark circular button
+                                        color: '#ff4444',
+                                        border: 'none',
+                                        borderRadius: '50%',
+                                        width: '32px',
+                                        height: '32px',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        cursor: 'pointer'
+                                    }}
+                                >
+                                    <StopCircle size={16} />
                                 </button>
                             ) : (
-                                <button className="btn btn-primary" onClick={handleSend} style={{ padding: '0 0.8rem', height: '36px' }}>
-                                    <Send size={18} />
+                                <button
+                                    onClick={handleSend}
+                                    style={{
+                                        background: '#333', // Dark circular button
+                                        color: 'var(--text-primary)',
+                                        border: 'none',
+                                        borderRadius: '50%',
+                                        width: '32px',
+                                        height: '32px',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        cursor: 'pointer',
+                                        opacity: input.trim() || attachedImage ? 1 : 0.5
+                                    }}
+                                    disabled={!input.trim() && !attachedImage}
+                                >
+                                    <Send size={16} />
                                 </button>
                             )}
                         </div>

@@ -11,7 +11,7 @@ import { CodeHighlighter, detectLanguage } from './CodeHighlighter';
  * - isStreaming: whether the content is still streaming
  * - isNewFile: whether this is a new file or modification
  */
-export function CollapsibleCodeBlock({ path, code, isStreaming, isNewFile }) {
+export function CollapsibleCodeBlock({ path, code, changes, isStreaming, isNewFile, type }) {
     const [isExpanded, setIsExpanded] = useState(false);
     const codeContainerRef = useRef(null);
 
@@ -24,7 +24,7 @@ export function CollapsibleCodeBlock({ path, code, isStreaming, isNewFile }) {
 
     // Generate summary text
     const filename = path?.split('/').pop() || 'file';
-    const summary = isNewFile ? `Added ${filename}` : `Modified ${filename}`;
+    const summary = isNewFile ? `Added ${filename}` : (type === 'UPDATE' ? `Modified ${filename}` : `Updated ${filename}`);
     const language = detectLanguage(path);
 
     return (
@@ -32,7 +32,8 @@ export function CollapsibleCodeBlock({ path, code, isStreaming, isNewFile }) {
             background: 'var(--bg-tertiary)',
             border: '1px solid var(--border-primary)',
             margin: '0.5rem 0',
-            overflow: 'hidden'
+            overflow: 'hidden',
+            borderRadius: '6px' // Added rounded corners to blocks
         }}>
             {/* Header - always visible */}
             <div
@@ -73,15 +74,52 @@ export function CollapsibleCodeBlock({ path, code, isStreaming, isNewFile }) {
             {/* Expandable content */}
             {isExpanded && (
                 <div>
-                    {/* Code block with scroll */}
+                    {/* Content Area */}
                     <div
                         ref={codeContainerRef}
                         style={{
                             maxHeight: '300px',
-                            overflow: 'auto'
+                            overflow: 'auto',
+                            background: '#1e1e1e' // Ensure dark bg for code
                         }}
                     >
-                        <CodeHighlighter code={code} language={language} maxHeight="none" />
+                        {changes ? (
+                            // Render Diff View
+                            <div style={{ padding: '0.75rem', fontSize: '0.8rem' }}>
+                                {changes.map((change, j) => (
+                                    <div key={j} style={{ marginBottom: j < changes.length - 1 ? '0.75rem' : 0 }}>
+                                        <div style={{
+                                            background: 'rgba(255, 100, 100, 0.1)',
+                                            borderLeft: '3px solid #ff6b6b',
+                                            padding: '0.5rem',
+                                            marginBottom: '0.25rem',
+                                            fontFamily: 'monospace',
+                                            fontSize: '0.75rem',
+                                            whiteSpace: 'pre-wrap',
+                                            color: '#ff8a8a',
+                                            overflowWrap: 'anywhere'
+                                        }}>
+                                            {change.from}
+                                        </div>
+                                        <div style={{
+                                            background: 'rgba(100, 255, 100, 0.1)',
+                                            borderLeft: '3px solid #69db7c',
+                                            padding: '0.5rem',
+                                            fontFamily: 'monospace',
+                                            fontSize: '0.75rem',
+                                            whiteSpace: 'pre-wrap',
+                                            color: '#8ce99a',
+                                            overflowWrap: 'anywhere'
+                                        }}>
+                                            {change.to}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        ) : (
+                            // Render Full Code
+                            <CodeHighlighter code={code} language={language} maxHeight="none" />
+                        )}
                     </div>
 
                     {/* File path footer */}
@@ -103,7 +141,7 @@ export function CollapsibleCodeBlock({ path, code, isStreaming, isNewFile }) {
                             fontSize: '0.75rem',
                             color: 'var(--text-muted)'
                         }}>
-                            Updated File: <span style={{
+                            {changes ? 'Modifying: ' : 'File: '} <span style={{
                                 fontFamily: 'monospace',
                                 color: 'var(--text-primary)'
                             }}>{path}</span>

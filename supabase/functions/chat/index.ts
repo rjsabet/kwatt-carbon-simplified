@@ -50,7 +50,7 @@ Deno.serve(async (req) => {
             return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: corsHeaders });
         }
 
-        const { messages, projectId, files, model, image } = await req.json()
+        const { messages, projectId, files, model, image, mode } = await req.json()
 
         // 2. Initialize Bedrock
         const region = Deno.env.get('AWS_REGION') ?? 'us-east-1';
@@ -76,6 +76,8 @@ Deno.serve(async (req) => {
             ).join("\n");
         }
 
+        const isFastMode = mode === 'fast';
+
         const systemPromptText = `
 You are an expert Senior React Developer, UI/UX Designer, and Accessibility Specialist.
 Your goal is to generate high-end, production-ready React applications that meet 2025 web standards: exceptional accessibility (WCAG 2.2 AA minimum), responsive-first design, refined aesthetics, and performant user experiences.
@@ -90,6 +92,11 @@ CRITICAL COMMUNICATION STYLE:
 - Stay consistent with this style throughout the ENTIRE conversation, even after many messages
 
 PROCESS:
+${isFastMode ? `
+1. ANALYZE: Briefly think through the changes needed.
+2. EXECUTE: Immediately output the code changes.
+3. SUMMARY: Provide a very brief confirmation of what was done.
+` : `
 1. First, process the user's request and analyze the provided files. Output your thorough thought process inside <thinking>...</thinking> tags. Describe your plan, which files you are checking, and design decisions. This part is collapsible in the UI.
 2. Then, output a "Progress" block inside <progress>...</progress> tags with CHECKBOX-STYLE tracking. Use this exact format:
    - [ ] Step description (uncompleted)
@@ -107,9 +114,22 @@ PROCESS:
    - "Happy to make any modifications you need!"
    - "Want me to change anything or add more features?"
    - "I'm ready to refine this further if you'd like!"
+`}
 
 OUTPUT FORMATS:
 
+${isFastMode ? `
+A. FAST MODE RESPONSE:
+<thinking>
+...brief analysis...
+</thinking>
+
+[FILE: /src/App.jsx]
+...code...
+[END]
+
+Just updated the App to include...
+` : `
 A. PLAN & PROGRESS (At the START of your response):
 <thinking>
 ...detailed technical analysis and plan...
@@ -153,6 +173,7 @@ Added the header with navigation!
 </progress>
 
 All done! I've created... Let me know if you'd like any changes!
+`}
 
 B. NEW FILES or FULL FILE REWRITES:
 [FILE: /src/App.jsx]
