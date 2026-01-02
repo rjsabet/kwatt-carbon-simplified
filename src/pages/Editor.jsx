@@ -163,6 +163,18 @@ export function Editor() {
 
                 setFiles(Object.values(latestFiles));
 
+                // 2.5 Load Project Config if exists
+                if (latestFiles['.project-config.json']) {
+                    try {
+                        const config = JSON.parse(latestFiles['.project-config.json'].content);
+                        if (config.model) {
+                            setProjectModel(config.model);
+                        }
+                    } catch (e) {
+                        console.error("Error parsing project config:", e);
+                    }
+                }
+
                 // 3. Get Last Token Usage for Persistence
                 const { data: usageData } = await supabase
                     .from('token_usage')
@@ -338,7 +350,23 @@ export default function App() {
         if (attachedImage) {
             modelToUse = 'qwen.qwen3-vl-235b-a22b';
             // Persist model switch for this project
-            setProjectModel(modelToUse);
+            if (projectModel !== modelToUse) {
+                setProjectModel(modelToUse);
+
+                // Create/Update config file
+                const configContent = JSON.stringify({ model: modelToUse }, null, 2);
+                updateFile('.project-config.json', configContent);
+
+                // Persist immediately to DB to ensure "stickiness" even if user unloads
+                supabase.from('project_files').upsert({
+                    project_id: id,
+                    path: '.project-config.json',
+                    content: configContent,
+                    version: 1 // Naive versioning
+                }, { onConflict: 'project_id, path, version' }).then(({ error }) => {
+                    if (error) console.error("Failed to save project config:", error);
+                });
+            }
         }
 
         // Build user message with optional image

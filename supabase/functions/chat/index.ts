@@ -345,7 +345,7 @@ Next, I'll add global styles with CSS custom properties, responsive breakpoints,
         const system = [{ text: systemPromptText }];
 
         // 4. Format Messages for Converse API
-        const modelId = model || "qwen.qwen3-next-80b-a3b";
+        const modelId = model || "qwen.qwen3-coder-480b-a35b-v1:0";
 
         const formattedMessages = messages.map((msg: any) => {
             // Check if this is a system message in the history (not supported in messages array for Converse)
