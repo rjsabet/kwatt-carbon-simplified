@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, StopCircle, Undo } from 'lucide-react';
+import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, StopCircle, Undo, ThumbsUp, ThumbsDown } from 'lucide-react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../components/AuthProvider';
@@ -116,6 +116,7 @@ export function Editor() {
     const contextMenuRef = useRef(null);
     const hiddenFileInputRef = useRef(null);
     const messagesEndRef = useRef(null);
+    const chatContainerRef = useRef(null); // Ref for the scrollable container
     const [currentContextTokens, setCurrentContextTokens] = useState(0);
     const CONTEXT_LIMIT = 128000;
 
@@ -125,7 +126,12 @@ export function Editor() {
     const [autoLoopCount, setAutoLoopCount] = useState(0);
     const MAX_AUTO_LOOPS = 3; // Reduced from 10 to prevent runaway loops
     const autoLoopTimeoutRef = useRef(null);
+
     const lastErrorRef = useRef(''); // Track last error to prevent duplicates
+
+    // Feedback State
+    const [feedbackStatus, setFeedbackStatus] = useState({}); // { [msgIndex]: 'up' | 'down' }
+    const [isInputFocused, setIsInputFocused] = useState(false);
 
     // Fetch initial state
     useEffect(() => {
@@ -246,8 +252,43 @@ export default function App() {
         // Reset auto-loop counter to prevent further auto-fixes
         setAutoLoopCount(MAX_AUTO_LOOPS); // Set to max to block further auto-fixes
 
+        // Explicitly clear checking state if we had one (not used yet but good practice)
+
         setIsStreaming(false);
         setMessages(prev => [...prev, { role: 'system', content: 'Generation stopped by user.' }]);
+    };
+
+    const handleFeedback = async (index, rating) => {
+        setFeedbackStatus(prev => ({ ...prev, [index]: rating }));
+
+        // If thumbs down, we could ask for reason, but for now just log it
+        // Or open a modal? Requirement: "If the feedback is a thumbs down, we need to collect why"
+        if (rating === 'down') {
+            const reason = prompt("What went wrong? (Optional)");
+            if (reason !== null) {
+                await submitFeedback(rating, reason, index);
+            } else {
+                // User cancelled, maybe revert? or submit without reason?
+                // Let's submit without reason if they cancel prompt but still clicked down?
+                // Or better, just undo the click?
+                // Let's assume prompt is simple enough for now.
+                await submitFeedback(rating, "", index);
+            }
+        } else {
+            await submitFeedback(rating, null, index);
+        }
+    };
+
+    const submitFeedback = async (rating, reason, index) => {
+        try {
+            await supabase.from('feedback_loop').insert({
+                project_id: id,
+                message_id: null, // We need message IDs in state if we want to link accurately, but we can verify later.
+                rating,
+                reason
+            });
+            // Show toast?
+        } catch (e) { console.error("Feedback error", e); }
     };
 
     const handleUndo = async (msgIndex) => {
@@ -1104,7 +1145,14 @@ export default function App() {
 
     // Auto-scroll
     useEffect(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        // Use container scroll instead of scrollIntoView to avoid moving the implementation page
+        if (chatContainerRef.current) {
+            const { scrollHeight, clientHeight } = chatContainerRef.current;
+            chatContainerRef.current.scrollTo({
+                top: scrollHeight - clientHeight,
+                behavior: 'smooth'
+            });
+        }
     }, [messages, isStreaming]);
 
     return (
@@ -1139,7 +1187,11 @@ export default function App() {
                 </div>
 
                 {/* Messages Area */}
-                <div className="custom-scrollbar" style={{ flex: 1, minHeight: 0, padding: '1rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                <div
+                    ref={chatContainerRef}
+                    className="custom-scrollbar"
+                    style={{ flex: 1, minHeight: 0, padding: '1rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}
+                >
                     {messages.map((msg, idx) => {
                         // Special rendering for Auto-Fix alerts
                         if (msg.type === 'auto_fix') {
@@ -1164,6 +1216,9 @@ export default function App() {
                             );
                         }
 
+                        const isLast = idx === messages.length - 1;
+                        const showFeedback = msg.role === 'assistant' && !isStreaming && isLast;
+
                         return (
                             <div key={idx} style={{
                                 alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
@@ -1171,7 +1226,8 @@ export default function App() {
                                 padding: '1rem',
                                 background: msg.role === 'user' ? 'rgba(119, 123, 214, 0.15)' : 'var(--bg-tertiary)',
                                 border: `1px solid ${msg.role === 'user' ? 'rgba(119, 123, 214, 0.3)' : 'var(--border-primary)'} `,
-                                fontSize: '0.875rem'
+                                fontSize: '0.875rem',
+                                position: 'relative' // For feedback positioning if needed
                             }}>
                                 <p style={{ marginBottom: '0.25rem', fontSize: '0.7rem', textTransform: 'uppercase', color: '#ffffff', display: 'flex', justifyContent: 'space-between' }}>
                                     <span>{msg.role}</span>
@@ -1196,6 +1252,33 @@ export default function App() {
                                     )}
                                 </p>
                                 {formatMessage(msg.content)}
+
+                                {showFeedback && (
+                                    <div style={{ marginTop: '0.5rem', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                                        <button
+                                            onClick={() => handleFeedback(idx, 'up')}
+                                            style={{
+                                                background: 'transparent', border: 'none', cursor: 'pointer',
+                                                color: feedbackStatus[idx] === 'up' ? 'var(--accent-primary)' : 'var(--text-muted)',
+                                                opacity: feedbackStatus[idx] && feedbackStatus[idx] !== 'up' ? 0.3 : 1
+                                            }}
+                                            title="Good response"
+                                        >
+                                            <ThumbsUp size={14} />
+                                        </button>
+                                        <button
+                                            onClick={() => handleFeedback(idx, 'down')}
+                                            style={{
+                                                background: 'transparent', border: 'none', cursor: 'pointer',
+                                                color: feedbackStatus[idx] === 'down' ? '#ff4444' : 'var(--text-muted)',
+                                                opacity: feedbackStatus[idx] && feedbackStatus[idx] !== 'down' ? 0.3 : 1
+                                            }}
+                                            title="Bad response"
+                                        >
+                                            <ThumbsDown size={14} />
+                                        </button>
+                                    </div>
+                                )}
                             </div>
                         )
                     })}
@@ -1237,7 +1320,9 @@ export default function App() {
                     padding: '1rem',
                     borderTop: '1px solid var(--border-primary)',
                     flexShrink: 0,
-                    background: 'var(--bg-secondary)'
+                    background: 'var(--bg-secondary)',
+                    transition: 'all 0.2s ease-in-out',
+                    minHeight: isInputFocused ? '200px' : 'auto' // Extend upward on focus
                 }}>
                     {/* Image Preview (only when image attached) */}
                     {attachedImage && (
@@ -1280,7 +1365,7 @@ export default function App() {
                         </div>
                     )}
 
-                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', gap: '0.5rem', alignItems: isInputFocused ? 'flex-start' : 'center', height: '100%' }}>
                         {/* Image Upload Button */}
                         {!attachedImage && (
                             <label style={{
@@ -1289,7 +1374,8 @@ export default function App() {
                                 justifyContent: 'center',
                                 padding: '0.5rem',
                                 color: 'var(--text-muted)',
-                                cursor: 'pointer'
+                                cursor: 'pointer',
+                                marginTop: isInputFocused ? '0.5rem' : '0'
                             }}>
                                 <input
                                     type="file"
@@ -1320,44 +1406,66 @@ export default function App() {
                             </label>
                         )}
 
-                        <input
+                        <textarea
                             className="input"
                             placeholder={isStreaming ? "Generating..." : (attachedImage ? "Describe what you want to do with this image..." : "Enter instructions...")}
                             value={input}
                             onChange={(e) => setInput(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Enter' && !isStreaming && handleSend()}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' && !e.shiftKey) {
+                                    e.preventDefault();
+                                    if (!isStreaming) handleSend();
+                                }
+                            }}
+                            onFocus={() => setIsInputFocused(true)}
+                            onBlur={() => {
+                                // Delay blur to allow button clicks? No, just keep it simple.
+                                // Maybe close only if empty? 
+                                // User said "extend upward a bit when the user clicks on it".
+                                // Just toggle on focus/blur is fine.
+                                setIsInputFocused(false);
+                            }}
                             disabled={isStreaming}
-                            style={{ flex: 1, opacity: isStreaming ? 0.5 : 1 }}
+                            style={{
+                                flex: 1,
+                                opacity: isStreaming ? 0.5 : 1,
+                                minHeight: isInputFocused ? '100%' : '38px',
+                                resize: 'none',
+                                fieldSizing: 'content',
+                                padding: '10px'
+                            }}
                         />
 
-                        {/* Token Usage Indicator */}
-                        <div style={{ position: 'relative', width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center', marginRight: '0.25rem' }} title={`Context Usage: ${currentContextTokens.toLocaleString()} / ${CONTEXT_LIMIT.toLocaleString()} tokens`}>
-                            <svg viewBox="0 0 36 36" style={{ transform: 'rotate(-90deg)', width: '100%', height: '100%' }}>
-                                <path
-                                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                                    fill="none"
-                                    stroke="var(--border-primary)"
-                                    strokeWidth="4"
-                                />
-                                <path
-                                    d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                                    fill="none"
-                                    stroke={currentContextTokens > 50000 ? '#ff4444' : (currentContextTokens > 30000 ? '#ffbb33' : 'var(--accent-primary)')}
-                                    strokeWidth="4"
-                                    strokeDasharray={`${Math.min(100, (currentContextTokens / CONTEXT_LIMIT) * 100)}, 100`}
-                                />
-                            </svg>
-                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: isInputFocused ? '0.5rem' : '0' }}>
+                            {/* Token Usage Indicator */}
+                            <div style={{ position: 'relative', width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }} title={`Context Usage: ${currentContextTokens.toLocaleString()} / ${CONTEXT_LIMIT.toLocaleString()} tokens`}>
+                                <svg viewBox="0 0 36 36" style={{ transform: 'rotate(-90deg)', width: '100%', height: '100%' }}>
+                                    <path
+                                        d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                                        fill="none"
+                                        stroke="var(--border-primary)"
+                                        strokeWidth="4"
+                                    />
+                                    <path
+                                        d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                                        fill="none"
+                                        stroke={currentContextTokens > 50000 ? '#ff4444' : (currentContextTokens > 30000 ? '#ffbb33' : 'var(--accent-primary)')}
+                                        strokeWidth="4"
+                                        strokeDasharray={`${Math.min(100, (currentContextTokens / CONTEXT_LIMIT) * 100)}, 100`}
+                                    />
+                                </svg>
+                            </div>
 
-                        {isStreaming ? (
-                            <button className="btn btn-primary" onClick={handleStop} style={{ padding: '0 0.8rem', background: '#ff4444' }}>
-                                <StopCircle size={18} />
-                            </button>
-                        ) : (
-                            <button className="btn btn-primary" onClick={handleSend} style={{ padding: '0 0.8rem' }}>
-                                <Send size={18} />
-                            </button>
-                        )}
+                            {isStreaming ? (
+                                <button className="btn btn-primary" onClick={handleStop} style={{ padding: '0 0.8rem', background: '#ff4444', height: '36px' }}>
+                                    <StopCircle size={18} />
+                                </button>
+                            ) : (
+                                <button className="btn btn-primary" onClick={handleSend} style={{ padding: '0 0.8rem', height: '36px' }}>
+                                    <Send size={18} />
+                                </button>
+                            )}
+                        </div>
                     </div>
                 </div>
             </div>
