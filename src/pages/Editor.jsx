@@ -162,6 +162,7 @@ export function Editor() {
     const [projectModel, setProjectModel] = useState('qwen.qwen3-next-80b-a3b');
     const [chatMode, setChatMode] = useState('planning'); // 'planning' | 'fast'
     const [isModeDropdownOpen, setIsModeDropdownOpen] = useState(false);
+    const [showTokenTooltip, setShowTokenTooltip] = useState(false);
 
     // Context Menu State
     const [contextMenu, setContextMenu] = useState(null);
@@ -1596,221 +1597,285 @@ export default function App() {
 
                     <div style={{
                         display: 'flex',
-                        alignItems: 'center', // Changed to center for better alignment
+                        flexDirection: 'column',
                         background: '#1a1a1a', // Dark background for container
                         border: '1px solid var(--border-primary)',
                         borderRadius: '12px', // Rounder container
-                        padding: '0.5rem',
+                        padding: '0.75rem',
                         gap: '0.5rem',
                         position: 'relative' // For dropdown
                     }}>
-                        {/* 1. Image Upload Button (Replaces +) */}
-                        <label style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            padding: '0.5rem',
-                            color: 'var(--text-muted)',
-                            cursor: 'pointer',
-                            borderRadius: '6px'
-                        }} className="hover:bg-gray-800">
-                            <input
-                                type="file"
-                                accept="image/*"
+                        {/* 1. Text Input (Top) */}
+                        <div style={{ width: '100%' }}>
+                            <textarea
+                                className="input auto-expand-textarea"
+                                placeholder={isStreaming ? "Generating..." : "What would you like to build?"}
+                                value={input}
                                 onChange={(e) => {
-                                    const file = e.target.files?.[0];
-                                    if (file && file.type.startsWith('image/')) {
-                                        const reader = new FileReader();
-                                        reader.onload = (ev) => {
-                                            setAttachedImage({
-                                                base64: ev.target.result,
-                                                name: file.name,
-                                                type: file.type,
-                                                size: file.size
-                                            });
-                                        };
-                                        reader.readAsDataURL(file);
-                                    }
-                                    e.target.value = '';
+                                    setInput(e.target.value);
+                                    // Auto-resize logic
+                                    e.target.style.height = 'auto';
+                                    e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`; // Cap at 200px
                                 }}
-                                style={{ display: 'none' }}
-                            />
-                            <ImageIcon size={20} />
-                        </label>
-
-                        {/* 2. Mode Selector (Planning vs Fast) */}
-                        <div style={{ position: 'relative' }}>
-                            <button
-                                onClick={() => setIsModeDropdownOpen(!isModeDropdownOpen)}
+                                onInput={(e) => {
+                                    // Redundant safety for auto-resize
+                                    e.target.style.height = 'auto';
+                                    e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
+                                }}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.shiftKey) {
+                                        e.preventDefault();
+                                        if (!isStreaming) handleSend();
+                                    }
+                                }}
+                                onFocus={() => setIsInputFocused(true)}
+                                onBlur={() => setIsInputFocused(false)}
+                                disabled={isStreaming}
+                                rows={1}
                                 style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '0.25rem',
+                                    width: '100%',
+                                    opacity: isStreaming ? 0.5 : 1,
+                                    resize: 'none',
+                                    padding: '0 0.5rem', // Added horizontal padding to match tools below
+                                    lineHeight: '1.5',
+                                    overflowY: 'auto', // Allow scrolling if max height reached
                                     background: 'transparent',
                                     border: 'none',
-                                    color: 'var(--text-secondary)',
-                                    fontSize: '0.85rem',
-                                    cursor: 'pointer',
-                                    padding: '0.5rem',
-                                    borderRadius: '6px',
-                                    fontWeight: '500'
+                                    outline: 'none',
+                                    minHeight: '24px',
+                                    maxHeight: '200px', // Explicit max height
+                                    color: 'var(--text-primary)',
+                                    marginBottom: '0.25rem'
                                 }}
-                                className="hover:bg-gray-800"
-                            >
-                                {chatMode === 'planning' ? 'Planning' : 'Fast'}
-                                <ChevronDown size={14} style={{ opacity: 0.7 }} />
-                            </button>
-
-                            {/* Dropdown Menu */}
-                            {isModeDropdownOpen && (
-                                <div style={{
-                                    position: 'absolute',
-                                    bottom: '100%',
-                                    left: 0,
-                                    marginBottom: '0.5rem',
-                                    background: '#252525',
-                                    border: '1px solid var(--border-primary)',
-                                    borderRadius: '8px',
-                                    boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
-                                    zIndex: 100,
-                                    minWidth: '200px',
-                                    overflow: 'hidden'
-                                }}>
-                                    <button
-                                        onClick={() => { setChatMode('planning'); setIsModeDropdownOpen(false); }}
-                                        style={{
-                                            display: 'block',
-                                            width: '100%',
-                                            textAlign: 'left',
-                                            padding: '0.75rem 1rem',
-                                            background: chatMode === 'planning' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
-                                            border: 'none',
-                                            borderBottom: '1px solid var(--border-primary)',
-                                            color: chatMode === 'planning' ? 'var(--accent-primary)' : 'var(--text-primary)',
-                                            cursor: 'pointer',
-                                            fontSize: '0.9rem'
-                                        }}
-                                        className="hover:bg-gray-700"
-                                    >
-                                        <div style={{ fontWeight: '600' }}>Planning <span style={{ fontSize: '0.75rem', opacity: 0.7, marginLeft: '0.25rem' }}>(Recommended)</span></div>
-                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>Detailed thought process & progress tracking</div>
-                                    </button>
-                                    <button
-                                        onClick={() => { setChatMode('fast'); setIsModeDropdownOpen(false); }}
-                                        style={{
-                                            display: 'block',
-                                            width: '100%',
-                                            textAlign: 'left',
-                                            padding: '0.75rem 1rem',
-                                            background: chatMode === 'fast' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
-                                            border: 'none',
-                                            color: chatMode === 'fast' ? 'var(--accent-primary)' : 'var(--text-primary)',
-                                            cursor: 'pointer',
-                                            fontSize: '0.9rem'
-                                        }}
-                                        className="hover:bg-gray-700"
-                                    >
-                                        <div style={{ fontWeight: '600' }}>Fast</div>
-                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>Skips planning for quicker code generation</div>
-                                    </button>
-                                </div>
-                            )}
+                            />
                         </div>
 
-                        {/* 3. Text Input */}
-                        <textarea
-                            className="input auto-expand-textarea"
-                            placeholder={isStreaming ? "Generating..." : "Ask away!"}
-                            value={input}
-                            onChange={(e) => setInput(e.target.value)}
-                            onKeyDown={(e) => {
-                                if (e.key === 'Enter' && !e.shiftKey) {
-                                    e.preventDefault();
-                                    if (!isStreaming) handleSend();
-                                }
-                            }}
-                            onFocus={() => setIsInputFocused(true)}
-                            onBlur={() => setIsInputFocused(false)}
-                            disabled={isStreaming}
-                            rows={1}
-                            style={{
-                                flex: 1,
-                                opacity: isStreaming ? 0.5 : 1,
-                                resize: 'none',
-                                padding: '8px 0', // Reduced padding since container provides it
-                                lineHeight: '1.5',
-                                overflowY: 'hidden',
-                                background: 'transparent', // Transparent to blend with container
-                                border: 'none',
-                                outline: 'none',
-                                minHeight: '24px',
-                                color: 'var(--text-primary)'
-                            }}
-                        />
+                        {/* 2. Tools Row (Bottom) */}
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                            {/* Left Side: Image Upload & Mode Selector */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                {/* Image Upload Button */}
+                                <label style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    padding: '0.5rem',
+                                    color: 'var(--text-muted)',
+                                    cursor: 'pointer',
+                                    borderRadius: '6px'
+                                }} className="hover:bg-gray-800">
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        onChange={(e) => {
+                                            const file = e.target.files?.[0];
+                                            if (file && file.type.startsWith('image/')) {
+                                                const reader = new FileReader();
+                                                reader.onload = (ev) => {
+                                                    setAttachedImage({
+                                                        base64: ev.target.result,
+                                                        name: file.name,
+                                                        type: file.type,
+                                                        size: file.size
+                                                    });
+                                                };
+                                                reader.readAsDataURL(file);
+                                            }
+                                            e.target.value = '';
+                                        }}
+                                        style={{ display: 'none' }}
+                                    />
+                                    <ImageIcon size={20} />
+                                </label>
 
-                        {/* 4. Token & Send Button */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                            {/* Token Usage Indicator (Subtle) */}
-                            <div style={{ position: 'relative', width: '20px', height: '20px', display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0.5 }} title={`Context Usage: ${currentContextTokens.toLocaleString()} / ${CONTEXT_LIMIT.toLocaleString()} tokens`}>
-                                <svg viewBox="0 0 36 36" style={{ transform: 'rotate(-90deg)', width: '100%', height: '100%' }}>
-                                    <path
-                                        d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                                        fill="none"
-                                        stroke="var(--border-primary)"
-                                        strokeWidth="4"
-                                    />
-                                    <path
-                                        d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                                        fill="none"
-                                        stroke={currentContextTokens > 50000 ? '#ff4444' : (currentContextTokens > 30000 ? '#ffbb33' : 'var(--accent-primary)')}
-                                        strokeWidth="4"
-                                        strokeDasharray={`${Math.min(100, (currentContextTokens / CONTEXT_LIMIT) * 100)}, 100`}
-                                    />
-                                </svg>
+                                {/* Mode Selector */}
+                                <div style={{ position: 'relative' }}>
+                                    <button
+                                        onClick={() => setIsModeDropdownOpen(!isModeDropdownOpen)}
+                                        style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.25rem',
+                                            background: 'transparent',
+                                            border: 'none',
+                                            color: 'var(--text-secondary)',
+                                            fontSize: '0.85rem',
+                                            cursor: 'pointer',
+                                            padding: '0.5rem',
+                                            borderRadius: '6px',
+                                            fontWeight: '500'
+                                        }}
+                                        className="hover:bg-gray-800"
+                                    >
+                                        {chatMode === 'planning' ? 'Plan (Mode)' : 'Fast (Mode)'}
+                                        <ChevronDown size={14} style={{ opacity: 0.7 }} />
+                                    </button>
+
+                                    {/* Dropdown Menu */}
+                                    {isModeDropdownOpen && (
+                                        <div style={{
+                                            position: 'absolute',
+                                            bottom: '100%',
+                                            left: 0,
+                                            marginBottom: '0.5rem',
+                                            background: '#252525',
+                                            border: '1px solid var(--border-primary)',
+                                            borderRadius: '8px',
+                                            boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                                            zIndex: 100,
+                                            minWidth: '200px',
+                                            overflow: 'hidden'
+                                        }}>
+                                            <button
+                                                onClick={() => { setChatMode('planning'); setIsModeDropdownOpen(false); }}
+                                                style={{
+                                                    display: 'block',
+                                                    width: '100%',
+                                                    textAlign: 'left',
+                                                    padding: '0.75rem 1rem',
+                                                    background: chatMode === 'planning' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
+                                                    border: 'none',
+                                                    borderBottom: '1px solid var(--border-primary)',
+                                                    color: chatMode === 'planning' ? 'var(--accent-primary)' : 'var(--text-primary)',
+                                                    cursor: 'pointer',
+                                                    fontSize: '0.9rem'
+                                                }}
+                                                className="hover:bg-gray-700"
+                                            >
+                                                <div style={{ fontWeight: '600' }}>Plan (Mode)</div>
+                                                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>Detailed thought process & progress tracking</div>
+                                            </button>
+                                            <button
+                                                onClick={() => { setChatMode('fast'); setIsModeDropdownOpen(false); }}
+                                                style={{
+                                                    display: 'block',
+                                                    width: '100%',
+                                                    textAlign: 'left',
+                                                    padding: '0.75rem 1rem',
+                                                    background: chatMode === 'fast' ? 'rgba(59, 130, 246, 0.1)' : 'transparent',
+                                                    border: 'none',
+                                                    color: chatMode === 'fast' ? 'var(--accent-primary)' : 'var(--text-primary)',
+                                                    cursor: 'pointer',
+                                                    fontSize: '0.9rem'
+                                                }}
+                                                className="hover:bg-gray-700"
+                                            >
+                                                <div style={{ fontWeight: '600' }}>Fast (Mode)</div>
+                                                <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>Skips planning for quicker code generation</div>
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
                             </div>
 
-                            {/* Mic Removed */}
-
-                            {/* Send Button */}
-                            {isStreaming ? (
-                                <button
-                                    onClick={handleStop}
+                            {/* Right Side: Token & Send */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                {/* Token Usage Indicator */}
+                                <div
                                     style={{
-                                        background: '#333', // Dark circular button
-                                        color: '#ff4444',
-                                        border: 'none',
-                                        borderRadius: '50%',
-                                        width: '32px',
-                                        height: '32px',
+                                        position: 'relative',
+                                        width: '20px',
+                                        height: '20px',
                                         display: 'flex',
                                         alignItems: 'center',
                                         justifyContent: 'center',
                                         cursor: 'pointer'
                                     }}
+                                    onClick={() => setShowTokenTooltip(!showTokenTooltip)}
+                                    title="Context Usage (Click for details)"
                                 >
-                                    <StopCircle size={16} />
-                                </button>
-                            ) : (
-                                <button
-                                    onClick={handleSend}
-                                    style={{
-                                        background: '#333', // Dark circular button
-                                        color: 'var(--text-primary)',
-                                        border: 'none',
-                                        borderRadius: '50%',
-                                        width: '32px',
-                                        height: '32px',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'center',
-                                        cursor: 'pointer',
-                                        opacity: input.trim() || attachedImage ? 1 : 0.5
-                                    }}
-                                    disabled={!input.trim() && !attachedImage}
-                                >
-                                    <Send size={16} />
-                                </button>
-                            )}
+                                    <svg viewBox="0 0 36 36" style={{ transform: 'rotate(-90deg)', width: '100%', height: '100%', opacity: 0.5 }}>
+                                        <path
+                                            d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                                            fill="none"
+                                            stroke="var(--border-primary)"
+                                            strokeWidth="4"
+                                        />
+                                        <path
+                                            d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                                            fill="none"
+                                            stroke={currentContextTokens > 50000 ? '#ff4444' : (currentContextTokens > 30000 ? '#ffbb33' : 'var(--accent-primary)')}
+                                            strokeWidth="4"
+                                            strokeDasharray={`${Math.min(100, (currentContextTokens / CONTEXT_LIMIT) * 100)}, 100`}
+                                        />
+                                    </svg>
+
+                                    {/* Detailed Tooltip */}
+                                    {showTokenTooltip && (
+                                        <div style={{
+                                            position: 'absolute',
+                                            bottom: '100%',
+                                            right: '-50px', // Center align relative to parent or offset
+                                            marginBottom: '10px',
+                                            background: '#252525',
+                                            border: '1px solid var(--border-primary)',
+                                            borderRadius: '8px',
+                                            padding: '0.75rem',
+                                            width: '260px',
+                                            boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                                            zIndex: 1000,
+                                            cursor: 'default'
+                                        }} onClick={(e) => e.stopPropagation()}>
+                                            <div style={{ fontSize: '0.85rem', fontWeight: '600', marginBottom: '0.5rem', color: 'var(--text-primary)' }}>Context Usage</div>
+                                            <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.5rem', lineHeight: '1.4' }}>
+                                                This indicator shows how much "short-term memory" the project is using. When it fills up, older messages are summarized to save space.
+                                            </div>
+                                            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', borderTop: '1px solid var(--border-primary)', paddingTop: '0.5rem' }}>
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+                                                    <span>Used:</span>
+                                                    <span style={{ color: 'var(--text-primary)' }}>{currentContextTokens.toLocaleString()} tokens</span>
+                                                </div>
+                                                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                                    <span>Limit:</span>
+                                                    <span style={{ color: 'var(--text-primary)' }}>{CONTEXT_LIMIT.toLocaleString()} tokens</span>
+                                                </div>
+                                            </div>
+                                            <div style={{ position: 'absolute', bottom: '-6px', right: '58px', width: '12px', height: '12px', background: '#252525', borderBottom: '1px solid var(--border-primary)', borderRight: '1px solid var(--border-primary)', transform: 'rotate(45deg)' }}></div>
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* Send Button */}
+                                {isStreaming ? (
+                                    <button
+                                        onClick={handleStop}
+                                        style={{
+                                            background: '#333', // Dark circular button
+                                            color: '#ff4444',
+                                            border: 'none',
+                                            borderRadius: '50%',
+                                            width: '32px',
+                                            height: '32px',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        <StopCircle size={16} />
+                                    </button>
+                                ) : (
+                                    <button
+                                        onClick={handleSend}
+                                        style={{
+                                            background: '#333', // Dark circular button
+                                            color: 'var(--text-primary)',
+                                            border: 'none',
+                                            borderRadius: '50%',
+                                            width: '32px',
+                                            height: '32px',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            cursor: 'pointer',
+                                            opacity: input.trim() || attachedImage ? 1 : 0.5
+                                        }}
+                                        disabled={!input.trim() && !attachedImage}
+                                    >
+                                        <Send size={16} />
+                                    </button>
+                                )}
+                            </div>
                         </div>
                     </div>
                 </div>
