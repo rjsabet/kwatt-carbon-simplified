@@ -117,8 +117,7 @@ export function Editor() {
     const hiddenFileInputRef = useRef(null);
     const messagesEndRef = useRef(null);
     const [currentContextTokens, setCurrentContextTokens] = useState(0);
-    const CONTEXT_LIMIT = 20000;
-    const COMPACT_TARGET = 4096;
+    const CONTEXT_LIMIT = 128000;
 
     const abortControllerRef = useRef(null);
 
@@ -1015,62 +1014,92 @@ export default function App() {
         } catch (e) { console.error(e); }
     };
 
-    // Helper to format chat messages with collapsible code blocks
-    const formatMessage = (content, msgIndex) => {
-        const parts = [];
-        let lastIndex = 0;
-        // Regex for Thinking, File blocks, and Token Meta
-        const mixedRegex = /(<thinking>([\s\S]*?)(?:<\/thinking>|$))|(\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)(?:\[END\]|$))|(\[TOKEN_META\][\s\S]*?\[\/TOKEN_META\])/g;
+    // Helper to format chat messages with structured blocks
+    const formatMessage = (content) => {
+        // 1. Extract Thinking
+        const thinkingMatch = content.match(/<thinking>([\s\S]*?)(?:<\/thinking>|$)/);
+        const thinking = thinkingMatch ? thinkingMatch[1].trim() : null;
+        let cleanContent = content.replace(/<thinking>[\s\S]*?(?:<\/thinking>|$)/, '');
+
+        // 2. Extract Progress
+        const progressMatch = cleanContent.match(/<progress>([\s\S]*?)(?:<\/progress>|$)/);
+        const progressRaw = progressMatch ? progressMatch[1].trim() : null;
+        const progressSteps = progressRaw
+            ? progressRaw.split('\n').filter(l => l.trim().length > 0).map(l => l.replace(/^\d+\.\s*/, '').trim())
+            : [];
+        cleanContent = cleanContent.replace(/<progress>[\s\S]*?(?:<\/progress>|$)/, '');
+
+        // 3. Extract Files
+        const fileRegex = /\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)(?:\[END\]|$)/g;
+        const files = [];
         let match;
+        // Reset lastIndex for the regex if it was used before? No, it's new.
+        let fileContentToReplace = cleanContent;
+        while ((match = fileRegex.exec(cleanContent)) !== null) {
+            files.push({
+                type: match[1],
+                path: match[2].trim(),
+                code: match[3].trim(),
+                isNew: fileOperations[match[2].trim()] ?? false
+            });
+            // We strip the file block from the summary
+            fileContentToReplace = fileContentToReplace.replace(match[0], '');
+        }
 
-        while ((match = mixedRegex.exec(content)) !== null) {
-            // Text before match
-            if (match.index > lastIndex) {
-                parts.push(<span key={`text-${lastIndex}`}>{content.substring(lastIndex, match.index)}</span>);
-            }
+        // 4. Clean Token Meta
+        let summary = fileContentToReplace.replace(/\[TOKEN_META\][\s\S]*?\[\/TOKEN_META\]/g, '').trim();
 
-            if (match[1]) {
-                // THINKING BLOCK
-                const thinkingContent = match[2];
-                parts.push(
-                    <div key={`think-${match.index}`} style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontStyle: 'italic', marginBottom: '0.5rem', borderLeft: '2px solid var(--text-muted)', paddingLeft: '0.5rem' }}>
+        return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                {/* THINKING BLOCK */}
+                {thinking && (
+                    <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', borderLeft: '2px solid var(--border-primary)', paddingLeft: '0.5rem' }}>
                         <details open={isStreaming && !content.includes('</thinking>')}>
-                            <summary style={{ cursor: 'pointer' }}>Thinking Process...</summary>
-                            <p style={{ marginTop: '0.25rem', whiteSpace: 'pre-wrap' }}>{thinkingContent}</p>
+                            <summary style={{ cursor: 'pointer', opacity: 0.8, userSelect: 'none' }}>Thinking Process</summary>
+                            <div style={{ marginTop: '0.25rem', whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: '0.75rem', opacity: 0.9, background: 'rgba(0,0,0,0.1)', padding: '0.5rem', borderRadius: '4px' }}>
+                                {thinking}
+                            </div>
                         </details>
                     </div>
-                );
-            } else if (match[3]) {
-                // FILE/UPDATE BLOCK
-                const type = match[4]; // FILE or UPDATE
-                const path = match[5].trim();
-                const code = match[6].trim();
-                const isNewFile = fileOperations[path] ?? false;
+                )}
 
-                parts.push(
-                    <CollapsibleCodeBlock
-                        key={`file-${match.index}`}
-                        path={path}
-                        code={code}
-                        isStreaming={isStreaming}
-                        isNewFile={isNewFile}
-                        type={type || 'FILE'}
-                    />
-                );
-            } else if (match[7]) {
-                // TOKEN_META BLOCK - Ignore/Hide
-                // Do nothing
-            }
+                {/* PROGRESS BLOCK */}
+                {progressSteps.length > 0 && (
+                    <div style={{ background: 'rgba(59, 130, 246, 0.1)', padding: '0.75rem', borderRadius: '6px', border: '1px solid rgba(59, 130, 246, 0.2)' }}>
+                        <h4 style={{ margin: '0 0 0.5rem 0', fontSize: '0.75rem', textTransform: 'uppercase', color: 'var(--accent-primary)', letterSpacing: '0.05em' }}>Progress Updates</h4>
+                        <ul style={{ margin: 0, paddingLeft: '1.2rem', fontSize: '0.85rem' }}>
+                            {progressSteps.map((step, i) => (
+                                <li key={i} style={{ marginBottom: '0.25rem' }}>{step}</li>
+                            ))}
+                        </ul>
+                    </div>
+                )}
 
-            lastIndex = mixedRegex.lastIndex;
-        }
+                {/* FILES BLOCK */}
+                {files.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                        <div style={{ fontSize: '0.75rem', textTransform: 'uppercase', color: 'var(--text-secondary)', letterSpacing: '0.05em' }}>Files Edited</div>
+                        {files.map((f, i) => (
+                            <CollapsibleCodeBlock
+                                key={i}
+                                path={f.path}
+                                code={f.code}
+                                isStreaming={isStreaming}
+                                isNewFile={f.isNew}
+                                type={f.type}
+                            />
+                        ))}
+                    </div>
+                )}
 
-        // Remaining text
-        if (lastIndex < content.length) {
-            parts.push(<span key={lastIndex}>{content.substring(lastIndex)}</span>);
-        }
-
-        return parts;
+                {/* SUMMARY / TEXT */}
+                {summary && (
+                    <div style={{ whiteSpace: 'pre-wrap', lineHeight: '1.5' }}>
+                        {summary}
+                    </div>
+                )}
+            </div>
+        );
     };
 
     // Auto-scroll
@@ -1105,15 +1134,7 @@ export default function App() {
                         <span style={{ fontSize: '0.875rem', textTransform: 'uppercase', letterSpacing: '0.1em' }}>Agent Terminal</span>
                     </div>
                     <div style={{ display: 'flex', gap: '0.5rem' }}>
-                        <button
-                            className="btn"
-                            style={{ padding: '0.5rem', borderColor: 'var(--border-primary)', color: 'var(--text-secondary)' }}
-                            onClick={handleRepair}
-                            title="Repair / Reset Project"
-                        >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>
-                        </button>
-                        <button className="btn" style={{ padding: '0.5rem' }}><RotateCcw size={14} /></button>
+                        {/* Buttons removed as requested */}
                     </div>
                 </div>
 
@@ -1157,10 +1178,20 @@ export default function App() {
                                     {msg.role === 'user' && msg.snapshot && (
                                         <button
                                             onClick={() => handleUndo(idx)}
-                                            title="Undo to this state"
-                                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}
+                                            style={{
+                                                background: 'rgba(255, 255, 255, 0.1)',
+                                                border: '1px solid rgba(255,255,255,0.2)',
+                                                borderRadius: '4px',
+                                                cursor: 'pointer',
+                                                color: '#fff',
+                                                fontSize: '0.7rem',
+                                                padding: '2px 8px',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '4px'
+                                            }}
                                         >
-                                            <Undo size={12} />
+                                            <Undo size={12} /> Rollback to here
                                         </button>
                                     )}
                                 </p>
