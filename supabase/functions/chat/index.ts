@@ -111,6 +111,12 @@ new code
 >>>>
 [END]
 
+D. VERIFICATION & SUMMARY (At the very end):
+[Before summarizing, review your generated code. If you find errors, fix them in a new block. If confident, proceed to summary.]
+
+[Final non-technical summary]
+
+
 ---
 CRITICAL CODING RULES:
 
