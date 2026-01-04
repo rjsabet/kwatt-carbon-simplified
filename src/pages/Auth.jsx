@@ -91,7 +91,7 @@ export function Auth() {
                         <input
                             type="email"
                             className="input"
-                            placeholder="ACCESS_ID"
+                            placeholder="Email"
                             value={email}
                             onChange={(e) => setEmail(e.target.value)}
                             required
@@ -109,7 +109,7 @@ export function Auth() {
                         />
                     </div>
                     <button type="submit" className="btn btn-primary" style={{ marginTop: '1rem' }} disabled={loading}>
-                        {loading ? 'Processing...' : (isLogin ? 'Authenticate' : 'Register')}
+                        {loading ? 'Processing...' : (isLogin ? 'Sign In' : 'Register')}
                     </button>
                 </form>
 
