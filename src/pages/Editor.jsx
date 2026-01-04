@@ -129,6 +129,21 @@ const PREVIEW_TOOLS_CODE = `
 })();
 `;
 
+const PROJECT_IDEAS = [
+    "Create a web app game similar to Flappy Bird",
+    "Build a personal portfolio with a dark mode toggle",
+    "Design a task management dashboard with drag-and-drop",
+    "Develop a weather app using a public API",
+    "Create a recipe finder with ingredient filtering",
+    "Build a markdown editor with real-time preview",
+    "Design a landing page for a SaaS startup",
+    "Develop a simple e-commerce product gallery",
+    "Create a real-time chat application interface",
+    "Build a scientific calculator with history",
+    "Design a music player with playlist management",
+    "Create a blog platform with markdown support"
+];
+
 export function Editor() {
     const { id } = useParams();
     const navigate = useNavigate();
@@ -193,6 +208,17 @@ export function Editor() {
     // Feedback State
     const [feedbackStatus, setFeedbackStatus] = useState({}); // { [msgIndex]: 'up' | 'down' }
     const [isInputFocused, setIsInputFocused] = useState(false);
+
+    // [AGENT_CAPABILITIES] Intro Placeholder Rotation
+    const [placeholderIndex, setPlaceholderIndex] = useState(0);
+
+    useEffect(() => {
+        if (hasStarted) return;
+        const interval = setInterval(() => {
+            setPlaceholderIndex((prev) => (prev + 1) % PROJECT_IDEAS.length);
+        }, 3000);
+        return () => clearInterval(interval);
+    }, [hasStarted]);
 
     // Fetch initial state
     useEffect(() => {
@@ -1783,7 +1809,7 @@ export default function App() {
                         <div style={{ width: '100%' }}>
                             <textarea
                                 className="input auto-expand-textarea"
-                                placeholder={isStreaming ? "Generating..." : "What would you like to build?"}
+                                placeholder={isStreaming ? "Generating..." : (hasStarted ? "What would you like to build?" : PROJECT_IDEAS[placeholderIndex])}
                                 value={input}
                                 onChange={(e) => {
                                     setInput(e.target.value);
