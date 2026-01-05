@@ -52,6 +52,54 @@ Deno.serve(async (req) => {
 
         const { messages, projectId, files, model, image, mode } = await req.json()
 
+        // Check token limits before processing
+        const supabaseAdmin = createClient(
+            Deno.env.get('SUPABASE_URL') ?? '',
+            Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+        );
+
+        // Get user's subscription
+        const { data: subscription, error: subError } = await supabaseAdmin
+            .from('subscriptions')
+            .select('plan, current_period_start, current_period_end')
+            .eq('user_id', user.id)
+            .single();
+
+        if (subscription) {
+            // Get plan limits
+            const { data: planLimits } = await supabaseAdmin
+                .from('plan_limits')
+                .select('monthly_tokens')
+                .eq('plan', subscription.plan)
+                .single();
+
+            if (planLimits) {
+                // Get current token usage for billing period
+                const { data: tokenData } = await supabaseAdmin
+                    .from('token_usage')
+                    .select('input_tokens, output_tokens')
+                    .eq('user_id', user.id)
+                    .gte('created_at', subscription.current_period_start);
+
+                const currentUsage = tokenData?.reduce((acc: number, row: any) =>
+                    acc + (row.input_tokens || 0) + (row.output_tokens || 0), 0) || 0;
+
+                if (currentUsage >= planLimits.monthly_tokens) {
+                    console.log(`User ${user.id} has exceeded token limit: ${currentUsage}/${planLimits.monthly_tokens}`);
+                    return new Response(JSON.stringify({
+                        error: 'TOKEN_LIMIT_EXCEEDED',
+                        message: 'You have reached your monthly generation limit.',
+                        resetDate: subscription.current_period_end,
+                        currentUsage,
+                        limit: planLimits.monthly_tokens
+                    }), {
+                        status: 429,
+                        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                    });
+                }
+            }
+        }
+
         // 2. Initialize Bedrock
         const region = Deno.env.get('AWS_REGION') ?? 'us-east-1';
         const accessKeyId = Deno.env.get('AWS_ACCESS_KEY_ID');

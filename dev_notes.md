@@ -4,6 +4,20 @@ supabase functions deploy <function_name> --no-verify-jwt
 ### Deploy a database update to Supabase:
 supabase db push
 
+TODOS:
+1. Run the database migration in Supabase Dashboard or via CLI
+2. Set up Stripe secrets in Supabase:
+STRIPE_SECRET_KEY, STRIPE_SECRET_KEY_TEST
+STRIPE_WEBHOOK_SECRET, STRIPE_WEBHOOK_SECRET_TEST
+STRIPE_PRICE_ID_BASIC, STRIPE_PRICE_ID_BASIC_TEST
+STRIPE_PRICE_ID_PRO, STRIPE_PRICE_ID_PRO_TEST
+USE_STRIPE_SANDBOX=true
+SITE_URL=https://your-site.com
+3. Create Stripe products in the Stripe Dashboard for Basic ($7.99) and Pro ($15.99) plans
+4. Configure Stripe webhooks pointing to https://[project].supabase.co/functions/v1/stripe-webhook
+5. Configure email templates in Supabase Dashboard → Authentication → Email Templates (copy from the created HTML files)
+6. Replace placeholder image in Auth.jsx left panel with your platform screenshots
+
 ### chat/index.ts - old/working:
 ```ts
 import { createClient } from 'jsr:@supabase/supabase-js@2'

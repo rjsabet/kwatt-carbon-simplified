@@ -3,13 +3,17 @@ import { Plus, Folder, Code, ShoppingCart, Table, Database, ArrowRight, Loader }
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../components/AuthProvider';
+import { useSubscription } from '../hooks/useSubscription';
+import { UpgradeModal } from '../components/UpgradeModal';
 
 export function Dashboard() {
     const navigate = useNavigate();
     const { session } = useAuth();
+    const { subscription, limits, usage, canCreateProject } = useSubscription();
     const [projects, setProjects] = useState([]);
     const [loading, setLoading] = useState(true);
     const [creating, setCreating] = useState(false);
+    const [showUpgradeModal, setShowUpgradeModal] = useState(false);
 
     useEffect(() => {
         if (session) {
@@ -34,10 +38,19 @@ export function Dashboard() {
     };
 
     const handleCreateProject = async (type = 'web') => {
+        // Check project limit before creating
+        if (!canCreateProject()) {
+            setShowUpgradeModal(true);
+            return;
+        }
+
         setCreating(true);
         try {
             const name = prompt('Enter Project Name:');
-            if (!name) return;
+            if (!name) {
+                setCreating(false);
+                return;
+            }
 
             const { data, error } = await supabase
                 .from('projects')
@@ -100,16 +113,33 @@ export function Dashboard() {
 
     );
 
+    // Determine if at project limit
+    const atProjectLimit = limits && usage.projectCount >= limits.max_projects;
+
     return (
         <div style={{ height: '100%', overflowY: 'auto' }}>
             <div className="container" style={{ padding: '2rem' }}>
                 <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3rem', borderBottom: '1px solid var(--border-primary)', paddingBottom: '2rem' }}>
                     <div>
                         <h1 style={{ fontSize: '1.5rem', fontWeight: 400, letterSpacing: '0.05em' }}>MY PROJECTS</h1>
-                        <p style={{ color: 'var(--text-secondary)', marginTop: '0.5rem', fontSize: '0.875rem' }}>Manage and deploy your agentic applications</p>
+                        <p style={{ color: 'var(--text-secondary)', marginTop: '0.5rem', fontSize: '0.875rem' }}>
+                            Manage and deploy your agentic applications
+                            {limits && (
+                                <span style={{ marginLeft: '0.5rem', color: 'var(--text-muted)' }}>
+                                    ({usage.projectCount}/{limits.max_projects} projects)
+                                </span>
+                            )}
+                        </p>
                     </div>
 
-                    <button className="btn btn-primary" onClick={() => handleCreateProject()} disabled={creating}>
+                    <button
+                        className="btn btn-primary"
+                        onClick={() => handleCreateProject()}
+                        disabled={creating}
+                        style={{
+                            opacity: atProjectLimit ? 0.7 : 1
+                        }}
+                    >
                         <Plus size={16} style={{ marginRight: '0.5rem' }} />
                         {creating ? 'Creating...' : 'New Project'}
                     </button>
@@ -234,31 +264,52 @@ export function Dashboard() {
                     <button
                         onClick={() => handleCreateProject()}
                         style={{
-                            border: '1px dashed var(--text-muted)',
+                            border: `1px dashed ${atProjectLimit ? 'var(--border-primary)' : 'var(--text-muted)'}`,
                             height: '100%',
                             minHeight: '250px',
                             display: 'flex',
                             flexDirection: 'column',
                             alignItems: 'center',
                             justifyContent: 'center',
-                            color: 'var(--text-primary)',
+                            color: atProjectLimit ? 'var(--text-muted)' : 'var(--text-primary)',
                             background: 'transparent',
-                            cursor: 'pointer'
+                            cursor: atProjectLimit ? 'not-allowed' : 'pointer',
+                            opacity: atProjectLimit ? 0.5 : 1
                         }}
                         onMouseEnter={(e) => {
-                            e.currentTarget.style.borderColor = 'var(--accent-primary)';
-                            e.currentTarget.style.color = 'var(--accent-primary)';
+                            if (!atProjectLimit) {
+                                e.currentTarget.style.borderColor = 'var(--accent-primary)';
+                                e.currentTarget.style.color = 'var(--accent-primary)';
+                            }
                         }}
                         onMouseLeave={(e) => {
-                            e.currentTarget.style.borderColor = 'var(--text-muted)';
-                            e.currentTarget.style.color = 'var(--text-primary)';
+                            if (!atProjectLimit) {
+                                e.currentTarget.style.borderColor = 'var(--text-muted)';
+                                e.currentTarget.style.color = 'var(--text-primary)';
+                            }
                         }}
                     >
                         <Plus size={32} style={{ marginBottom: '1rem' }} />
-                        <span style={{ textTransform: 'uppercase', letterSpacing: '0.05em' }}>Create New Project</span>
+                        <span style={{ textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                            {atProjectLimit ? 'Project Limit Reached' : 'Create New Project'}
+                        </span>
+                        {atProjectLimit && (
+                            <span style={{ fontSize: '0.75rem', marginTop: '0.5rem', color: 'var(--accent-primary)' }}>
+                                Upgrade to create more
+                            </span>
+                        )}
                     </button>
                 </div>
             </div>
+
+            {/* Upgrade Modal */}
+            <UpgradeModal
+                isOpen={showUpgradeModal}
+                onClose={() => setShowUpgradeModal(false)}
+                reason="project_limit"
+                currentPlan={subscription?.plan || 'preview'}
+                suggestedPlan={subscription?.plan === 'basic' ? 'pro' : 'basic'}
+            />
         </div>
 
     );

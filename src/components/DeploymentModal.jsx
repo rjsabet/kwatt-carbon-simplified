@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { X, Globe, Download, CreditCard, CheckCircle, Loader, Copy, AlertCircle, ArrowRight } from 'lucide-react';
+import { X, Globe, Download, CreditCard, CheckCircle, Loader, Copy, AlertCircle, ArrowRight, Lock } from 'lucide-react';
 import { initiateHosting, checkDeploymentStatus, finalizeDeployment } from '../utils/deployment';
 import JSZip from 'jszip';
 import './DeploymentModal.css';
+import { useSubscription } from '../hooks/useSubscription';
+import { UpgradeModal } from './UpgradeModal';
 
 export function DeploymentModal({ isOpen, onClose, projectId, files }) {
     const [step, setStep] = useState('DOMAIN_SELECTION'); // DOMAIN_SELECTION, HOSTING_INPUT, PROVISIONING, INSTRUCTIONS, POLLING, SUCCESS
@@ -15,6 +17,10 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
     const [deployedUrl, setDeployedUrl] = useState(null);
     const [furthestStepReachedIndex, setFurthestStepReachedIndex] = useState(0);
     const [pollStartTime, setPollStartTime] = useState(null);
+    const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+    const [upgradeReason, setUpgradeReason] = useState('deploy_feature');
+
+    const { subscription, canDeploy } = useSubscription();
 
     const STEPS = [
         { id: 'DOMAIN_SELECTION', label: 'Domain/Hosting' },
@@ -63,6 +69,13 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
 
     // Download Handler
     const handleDownload = async () => {
+        // Check if user can download
+        if (!canDeploy('download')) {
+            setUpgradeReason('deploy_download');
+            setShowUpgradeModal(true);
+            return;
+        }
+
         try {
             const zip = new JSZip();
             files.forEach(file => {
@@ -84,6 +97,16 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
             console.error("Download failed", err);
             setError("Failed to create zip file.");
         }
+    };
+
+    // Handle domain selection with permission check
+    const handleDomainSelection = () => {
+        if (!canDeploy('domain')) {
+            setUpgradeReason('deploy_domain');
+            setShowUpgradeModal(true);
+            return;
+        }
+        setStep('HOSTING_INPUT');
     };
 
     const handleHostingSubmit = async () => {
@@ -236,10 +259,11 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
                             {/* Existing Domain */}
                             <SelectionCard
                                 title="Use Existing Domain"
-                                subtitle="Configure your DNS"
+                                subtitle={canDeploy('domain') ? "Configure your DNS" : "Pro Plan Required"}
                                 description="I already own a domain name."
-                                icon={<Globe size={32} style={{ color: 'var(--accent-primary)', marginBottom: '1rem' }} />}
-                                onClick={() => { setStep('HOSTING_INPUT'); }}
+                                icon={<Globe size={32} style={{ color: canDeploy('domain') ? 'var(--accent-primary)' : 'var(--text-muted)', marginBottom: '1rem' }} />}
+                                onClick={handleDomainSelection}
+                                locked={!canDeploy('domain')}
                             />
                             {/* Need a Domain */}
                             <SelectionCard
@@ -250,13 +274,14 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
                                 icon={<CreditCard size={32} style={{ color: 'var(--text-secondary)', marginBottom: '1rem' }} />}
                                 onClick={() => { /* Open Search */ }}
                             />
-                            {/* One-time */}
+                            {/* Download Project */}
                             <SelectionCard
-                                title="Download Code"
-                                subtitle="Self-Host"
+                                title="Download Project"
+                                subtitle={canDeploy('download') ? "Self-Host" : "Basic Plan Required"}
                                 description="Download zip and host yourself."
-                                icon={<Download size={32} style={{ color: 'var(--text-secondary)', marginBottom: '1rem' }} />}
+                                icon={<Download size={32} style={{ color: canDeploy('download') ? 'var(--text-secondary)' : 'var(--text-muted)', marginBottom: '1rem' }} />}
                                 onClick={handleDownload}
+                                locked={!canDeploy('download')}
                             />
                         </div>
                     )}
@@ -498,20 +523,53 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
 
                 </div>
             </div>
+
+            {/* Upgrade Modal */}
+            <UpgradeModal
+                isOpen={showUpgradeModal}
+                onClose={() => setShowUpgradeModal(false)}
+                reason={upgradeReason}
+                currentPlan={subscription?.plan || 'preview'}
+                suggestedPlan={upgradeReason === 'deploy_domain' ? 'pro' : 'basic'}
+            />
         </div>
     );
 }
 
-function SelectionCard({ title, subtitle, description, disabled, icon, onClick }) {
+function SelectionCard({ title, subtitle, description, disabled, icon, onClick, locked }) {
+    const isDisabled = disabled || locked;
+
     return (
         <div
-            onClick={!disabled ? onClick : undefined}
-            className={`plan-card ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
-            style={disabled ? { opacity: 0.5, cursor: 'not-allowed' } : {}}
+            onClick={!isDisabled ? onClick : onClick} // Still call onClick for locked items to show upgrade modal
+            className={`plan-card ${isDisabled && !locked ? 'opacity-50 cursor-not-allowed' : ''}`}
+            style={{
+                opacity: isDisabled && !locked ? 0.5 : 1,
+                cursor: isDisabled && !locked ? 'not-allowed' : 'pointer',
+                position: 'relative'
+            }}
         >
+            {locked && (
+                <div style={{
+                    position: 'absolute',
+                    top: '0.75rem',
+                    right: '0.75rem',
+                    background: 'var(--accent-primary)',
+                    padding: '0.25rem 0.5rem',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.25rem',
+                    fontSize: '0.625rem',
+                    fontWeight: 600,
+                    textTransform: 'uppercase'
+                }}>
+                    <Lock size={10} />
+                    Upgrade
+                </div>
+            )}
             {icon}
-            <h3 style={{ fontSize: '1.125rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.25rem' }}>{title}</h3>
-            <div className="plan-price" style={{ fontSize: '0.875rem', fontWeight: 500, color: 'var(--accent-primary)', marginBottom: '0.5rem' }}>{subtitle}</div>
+            <h3 style={{ fontSize: '1.125rem', fontWeight: 600, color: locked ? 'var(--text-muted)' : 'var(--text-primary)', marginBottom: '0.25rem' }}>{title}</h3>
+            <div className="plan-price" style={{ fontSize: '0.875rem', fontWeight: 500, color: locked ? 'var(--text-muted)' : 'var(--accent-primary)', marginBottom: '0.5rem' }}>{subtitle}</div>
             <p className="plan-desc">{description}</p>
         </div>
     );
