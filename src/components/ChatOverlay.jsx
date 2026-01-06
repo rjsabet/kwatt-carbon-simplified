@@ -1,11 +1,14 @@
 import React from 'react';
-import { X } from 'lucide-react';
+import { X, ArrowLeft } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 
 export function ChatOverlay({
     isOpen,
     onClose,
+    title = 'Chat',
     children
 }) {
+    const navigate = useNavigate();
     if (!isOpen) return null;
 
     return (
@@ -40,7 +43,7 @@ export function ChatOverlay({
                     zIndex: 1
                 }}
             >
-                {/* Close Button Header */}
+                {/* Header with back arrow and close button */}
                 <div style={{
                     padding: '0.75rem 1rem',
                     borderBottom: '1px solid var(--border-primary)',
@@ -49,15 +52,33 @@ export function ChatOverlay({
                     justifyContent: 'space-between',
                     flexShrink: 0
                 }}>
-                    <span style={{
-                        fontSize: '0.875rem',
-                        fontWeight: 600,
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.1em',
-                        color: 'var(--text-primary)'
-                    }}>
-                        Agent Terminal
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                        <button
+                            onClick={() => navigate('/')}
+                            style={{
+                                background: 'var(--bg-tertiary)',
+                                border: '1px solid var(--border-primary)',
+                                borderRadius: '6px',
+                                padding: '0.25rem',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                                color: 'var(--text-primary)'
+                            }}
+                            title="Back to Projects"
+                        >
+                            <ArrowLeft size={16} />
+                        </button>
+                        <span style={{
+                            fontSize: '0.875rem',
+                            fontWeight: 600,
+                            letterSpacing: '0.05em',
+                            color: 'var(--text-primary)'
+                        }}>
+                            {title}
+                        </span>
+                    </div>
                     <button
                         onClick={onClose}
                         style={{

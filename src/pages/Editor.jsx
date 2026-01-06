@@ -167,6 +167,7 @@ export function Editor() {
     // File State
     const [files, setFiles] = useState([]);
     const [loadingFiles, setLoadingFiles] = useState(true);
+    const [projectName, setProjectName] = useState('');
 
     // Chat State
     const [input, setInput] = useState('');
@@ -285,6 +286,17 @@ export function Editor() {
         async function loadProject() {
             if (!id) return;
             try {
+                // 0. Get Project Name
+                const { data: projectData } = await supabase
+                    .from('projects')
+                    .select('name')
+                    .eq('id', id)
+                    .single();
+
+                if (projectData?.name) {
+                    setProjectName(projectData.name);
+                }
+
                 // 1. Get Files
                 const { data: fileData, error } = await supabase
                     .from('project_files')
@@ -1589,7 +1601,7 @@ export default function App() {
                             >
                                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
                             </button>
-                            <span style={{ fontSize: '0.875rem', textTransform: 'uppercase', letterSpacing: '0.1em' }}>Agent Terminal</span>
+                            <span style={{ fontSize: '0.875rem', letterSpacing: '0.05em' }}>{projectName ? `${projectName.charAt(0).toUpperCase()}${projectName.slice(1)} Chat` : 'Chat'}</span>
                         </div>
                     </div>
                 )}
@@ -2558,8 +2570,9 @@ root.render(
                 <ChatOverlay
                     isOpen={isChatOpen}
                     onClose={() => setIsChatOpen(false)}
+                    title={projectName ? `${projectName.charAt(0).toUpperCase()}${projectName.slice(1)} Chat` : 'Chat'}
                 >
-                    {/* Messages Area */}
+                    {/* Messages Area - Same rendering as desktop */}
                     <div
                         ref={isChatOpen ? chatContainerRef : null}
                         className="custom-scrollbar"
@@ -2575,6 +2588,7 @@ root.render(
                         }}
                     >
                         {messages.map((msg, idx) => {
+                            // Special rendering for Auto-Fix alerts
                             if (msg.type === 'auto_fix') {
                                 return (
                                     <div key={idx} style={{
@@ -2597,6 +2611,9 @@ root.render(
                                 );
                             }
 
+                            const isLast = idx === messages.length - 1;
+                            const showFeedback = msg.role === 'assistant' && !isStreaming && isLast;
+
                             return (
                                 <div key={idx} style={{
                                     alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
@@ -2605,19 +2622,97 @@ root.render(
                                     background: msg.role === 'user' ? 'rgba(119, 123, 214, 0.15)' : 'var(--bg-tertiary)',
                                     border: `1px solid ${msg.role === 'user' ? 'rgba(119, 123, 214, 0.3)' : 'var(--border-primary)'}`,
                                     fontSize: '0.875rem',
+                                    position: 'relative',
                                     borderRadius: '12px'
                                 }}>
-                                    <p style={{ marginBottom: '0.25rem', fontSize: '0.7rem', textTransform: 'uppercase', color: '#ffffff' }}>
-                                        {msg.role}
+                                    <p style={{ marginBottom: '0.25rem', fontSize: '0.7rem', textTransform: 'uppercase', color: '#ffffff', display: 'flex', justifyContent: 'space-between' }}>
+                                        <span>{msg.role}</span>
+                                        {msg.role === 'user' && msg.snapshot && (
+                                            <button
+                                                onClick={() => handleUndo(idx)}
+                                                style={{
+                                                    background: 'rgba(255, 255, 255, 0.1)',
+                                                    border: '1px solid rgba(255,255,255,0.2)',
+                                                    borderRadius: '4px',
+                                                    cursor: 'pointer',
+                                                    color: '#fff',
+                                                    fontSize: '0.7rem',
+                                                    padding: '2px 8px',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '4px'
+                                                }}
+                                            >
+                                                <Undo size={12} /> Rollback
+                                            </button>
+                                        )}
                                     </p>
-                                    {msg.image && (
-                                        <img src={msg.image.base64} alt="attached" style={{ maxWidth: '100%', maxHeight: '150px', borderRadius: '8px', marginBottom: '0.5rem' }} />
+                                    {formatMessage(msg.content)}
+
+                                    {/* Error / Continue UI */}
+                                    {msg.error && (
+                                        <div style={{
+                                            marginTop: '0.75rem',
+                                            padding: '0.75rem',
+                                            background: 'rgba(255, 68, 68, 0.1)',
+                                            border: '1px solid #ff4444',
+                                            borderRadius: '8px',
+                                            display: 'flex',
+                                            flexDirection: 'column',
+                                            gap: '0.5rem'
+                                        }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#ff6666', fontSize: '0.8rem' }}>
+                                                <AlertTriangle size={16} />
+                                                <span>Generation interrupted</span>
+                                            </div>
+                                            <button
+                                                onClick={handleContinue}
+                                                style={{
+                                                    alignSelf: 'flex-start',
+                                                    background: '#ff4444',
+                                                    color: 'white',
+                                                    border: 'none',
+                                                    padding: '0.4rem 0.8rem',
+                                                    borderRadius: '4px',
+                                                    fontSize: '0.8rem',
+                                                    fontWeight: '500',
+                                                    cursor: 'pointer',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    gap: '0.4rem'
+                                                }}
+                                            >
+                                                <RotateCw size={14} /> Continue
+                                            </button>
+                                        </div>
                                     )}
-                                    <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                                        {msg.role === 'assistant' ? (
-                                            <CollapsibleCodeBlock content={msg.content} canViewCodeBlocks={canViewCodeBlocks} />
-                                        ) : msg.content}
-                                    </div>
+
+                                    {showFeedback && (
+                                        <div style={{ marginTop: '0.5rem', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+                                            <button
+                                                onClick={() => handleFeedback(idx, 'up')}
+                                                style={{
+                                                    background: 'transparent', border: 'none', cursor: 'pointer',
+                                                    color: feedbackStatus[idx] === 'up' ? 'var(--accent-primary)' : 'var(--text-muted)',
+                                                    opacity: feedbackStatus[idx] && feedbackStatus[idx] !== 'up' ? 0.3 : 1
+                                                }}
+                                                title="Good response"
+                                            >
+                                                <ThumbsUp size={14} />
+                                            </button>
+                                            <button
+                                                onClick={() => handleFeedback(idx, 'down')}
+                                                style={{
+                                                    background: 'transparent', border: 'none', cursor: 'pointer',
+                                                    color: feedbackStatus[idx] === 'down' ? '#ff4444' : 'var(--text-muted)',
+                                                    opacity: feedbackStatus[idx] && feedbackStatus[idx] !== 'down' ? 0.3 : 1
+                                                }}
+                                                title="Bad response"
+                                            >
+                                                <ThumbsDown size={14} />
+                                            </button>
+                                        </div>
+                                    )}
                                 </div>
                             );
                         })}
