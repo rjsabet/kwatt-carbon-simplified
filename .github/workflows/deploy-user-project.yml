@@ -1,0 +1,106 @@
+name: Deploy User Project
+
+on:
+  repository_dispatch:
+    types: [deploy_project]
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Validate Payload
+        run: |
+          if [ -z "${{ github.event.client_payload.project_id }}" ]; then
+            echo "Error: project_id is required"
+            exit 1
+          fi
+          if [ -z "${{ github.event.client_payload.source_url }}" ]; then
+            echo "Error: source_url is required"
+            exit 1
+          fi
+          if [ -z "${{ github.event.client_payload.bucket_name }}" ]; then
+            echo "Error: bucket_name is required"
+            exit 1
+          fi
+          echo "Payload validated successfully"
+          echo "Project ID: ${{ github.event.client_payload.project_id }}"
+          echo "Bucket: ${{ github.event.client_payload.bucket_name }}"
+
+      - name: Download Source Code
+        run: |
+          echo "Downloading source from signed URL..."
+          curl -L -o source.zip "${{ github.event.client_payload.source_url }}"
+          mkdir -p project
+          unzip -q source.zip -d project
+          ls -la project/
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Dependencies
+        working-directory: project
+        run: |
+          if [ -f "package-lock.json" ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build Project
+        working-directory: project
+        env:
+          VITE_SUPABASE_URL: ${{ github.event.client_payload.supabase_url }}
+          VITE_SUPABASE_ANON_KEY: ${{ github.event.client_payload.supabase_anon_key }}
+        run: npm run build
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      - name: Upload to S3
+        working-directory: project/dist
+        run: |
+          aws s3 sync . s3://${{ github.event.client_payload.bucket_name }}/ \
+            --delete \
+            --cache-control "public, max-age=31536000, immutable" \
+            --exclude "*.html" \
+            --exclude "*.json"
+
+          # Upload HTML and JSON with shorter cache
+          aws s3 sync . s3://${{ github.event.client_payload.bucket_name }}/ \
+            --exclude "*" \
+            --include "*.html" \
+            --include "*.json" \
+            --cache-control "public, max-age=0, must-revalidate"
+
+      - name: Invalidate CloudFront Cache
+        if: ${{ github.event.client_payload.distribution_id != '' }}
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id ${{ github.event.client_payload.distribution_id }} \
+            --paths "/*"
+
+      - name: Notify Success
+        if: success()
+        run: |
+          curl -X POST \
+            -H "Authorization: Bearer ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}" \
+            -H "Content-Type: application/json" \
+            -d '{"action": "build_complete", "projectId": "${{ github.event.client_payload.project_id }}", "status": "success"}' \
+            "${{ secrets.SUPABASE_URL }}/functions/v1/deploy"
+
+      - name: Notify Failure
+        if: failure()
+        run: |
+          curl -X POST \
+            -H "Authorization: Bearer ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}" \
+            -H "Content-Type: application/json" \
+            -d '{"action": "build_complete", "projectId": "${{ github.event.client_payload.project_id }}", "status": "failed", "error": "Build failed - check GitHub Actions logs"}' \
+            "${{ secrets.SUPABASE_URL }}/functions/v1/deploy"
