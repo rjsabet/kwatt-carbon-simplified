@@ -9,8 +9,11 @@ import { scanForInjection, getWarningMessage } from '../lib/promptInjectionScann
 import { CollapsibleCodeBlock } from '../components/CollapsibleCodeBlock';
 import { useTokenUsage } from '../hooks/useTokenUsage';
 import { useSubscription } from '../hooks/useSubscription';
+import { useResponsive } from '../hooks/useResponsive';
 import { DeploymentModal } from '../components/DeploymentModal';
 import { Modal } from '../components/Modal';
+import { FloatingChatButton } from '../components/FloatingChatButton';
+import { ChatOverlay } from '../components/ChatOverlay';
 
 // INJECTED SCRIPT FOR PREVIEW INTERACTIVITY
 const PREVIEW_TOOLS_CODE = `
@@ -219,6 +222,55 @@ export function Editor() {
     const [placeholderIndex, setPlaceholderIndex] = useState(0);
 
     const [genericModal, setGenericModal] = useState({ isOpen: false, title: '', content: '' });
+
+    // Responsive State for Mobile/Tablet
+    const { deviceType, isMobile, isTablet, isDesktop, isMobileOrTablet } = useResponsive();
+    const [isChatOpen, setIsChatOpen] = useState(false);
+    const [unreadCount, setUnreadCount] = useState(0);
+    const lastReadIndexRef = useRef(0);
+
+    // Compute allowed preview modes based on device type
+    const getAllowedPreviewModes = () => {
+        if (isMobile) return ['mobile'];
+        if (isTablet) return ['mobile', 'tablet'];
+        return ['mobile', 'tablet', 'desktop'];
+    };
+    const allowedModes = getAllowedPreviewModes();
+
+    // Auto-constrain preview mode based on device
+    useEffect(() => {
+        if (isMobile && previewMode !== 'mobile') {
+            setPreviewMode('mobile');
+        } else if (isTablet && previewMode === 'desktop') {
+            setPreviewMode('tablet');
+        }
+    }, [deviceType, isMobile, isTablet, previewMode]);
+
+    // Track unread messages when chat is closed on mobile/tablet
+    useEffect(() => {
+        if (!isChatOpen && isMobileOrTablet && hasStarted) {
+            const newMessages = messages.length - lastReadIndexRef.current;
+            if (newMessages > 0) {
+                setUnreadCount(prev => prev + newMessages);
+            }
+        }
+        lastReadIndexRef.current = messages.length;
+    }, [messages.length, isChatOpen, isMobileOrTablet, hasStarted]);
+
+    // Reset unread when chat opens
+    useEffect(() => {
+        if (isChatOpen) {
+            setUnreadCount(0);
+            lastReadIndexRef.current = messages.length;
+        }
+    }, [isChatOpen, messages.length]);
+
+    // Close chat overlay when resizing to desktop
+    useEffect(() => {
+        if (isDesktop && isChatOpen) {
+            setIsChatOpen(false);
+        }
+    }, [isDesktop, isChatOpen]);
 
     useEffect(() => {
         if (hasStarted) return;
@@ -1470,10 +1522,11 @@ export default function App() {
         <div style={{ display: 'flex', height: '100%', overflow: 'hidden' }}>
 
             {/* LEFT PANEL: CHAT & FILES */}
+            {/* On mobile/tablet after hasStarted, this panel is hidden - chat is accessed via overlay */}
             <div style={{
                 width: '400px',
                 height: '100%',
-                display: 'flex',
+                display: (isMobileOrTablet && hasStarted) ? 'none' : 'flex',
                 flexDirection: 'column',
                 background: 'var(--bg-secondary)',
                 overflow: 'hidden',
@@ -2130,37 +2183,44 @@ export default function App() {
                         {/* Toolbar */}
                         <div style={{ height: '50px', borderBottom: '1px solid var(--border-primary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 1rem' }}>
 
-                            {/* View Toggles */}
+                            {/* View Toggles - Only show allowed modes based on device */}
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                 <div style={{ display: 'flex', background: 'var(--bg-secondary)', padding: '2px', borderRadius: '6px', border: '1px solid var(--border-primary)' }}>
-                                    <button
-                                        onClick={() => setPreviewMode('desktop')}
-                                        style={{
-                                            padding: '0.4rem',
-                                            background: previewMode === 'desktop' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
-                                            border: 'none',
-                                            borderRadius: '4px',
-                                            color: previewMode === 'desktop' ? 'var(--text-primary)' : 'var(--text-muted)',
-                                            cursor: 'pointer'
-                                        }}
-                                        title="Desktop View"
-                                    >
-                                        <Monitor size={16} />
-                                    </button>
-                                    <button
-                                        onClick={() => setPreviewMode('tablet')}
-                                        style={{
-                                            padding: '0.4rem',
-                                            background: previewMode === 'tablet' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
-                                            border: 'none',
-                                            borderRadius: '4px',
-                                            color: previewMode === 'tablet' ? 'var(--text-primary)' : 'var(--text-muted)',
-                                            cursor: 'pointer'
-                                        }}
-                                        title="Tablet View"
-                                    >
-                                        <Tablet size={16} />
-                                    </button>
+                                    {/* Desktop button - only show on desktop devices */}
+                                    {allowedModes.includes('desktop') && (
+                                        <button
+                                            onClick={() => setPreviewMode('desktop')}
+                                            style={{
+                                                padding: '0.4rem',
+                                                background: previewMode === 'desktop' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
+                                                border: 'none',
+                                                borderRadius: '4px',
+                                                color: previewMode === 'desktop' ? 'var(--text-primary)' : 'var(--text-muted)',
+                                                cursor: 'pointer'
+                                            }}
+                                            title="Desktop View"
+                                        >
+                                            <Monitor size={16} />
+                                        </button>
+                                    )}
+                                    {/* Tablet button - show on tablet and desktop */}
+                                    {allowedModes.includes('tablet') && (
+                                        <button
+                                            onClick={() => setPreviewMode('tablet')}
+                                            style={{
+                                                padding: '0.4rem',
+                                                background: previewMode === 'tablet' ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
+                                                border: 'none',
+                                                borderRadius: '4px',
+                                                color: previewMode === 'tablet' ? 'var(--text-primary)' : 'var(--text-muted)',
+                                                cursor: 'pointer'
+                                            }}
+                                            title="Tablet View"
+                                        >
+                                            <Tablet size={16} />
+                                        </button>
+                                    )}
+                                    {/* Mobile button - always available */}
                                     <button
                                         onClick={() => setPreviewMode('mobile')}
                                         style={{
@@ -2483,6 +2543,229 @@ root.render(
                     </div>
                 )
             }
+
+            {/* Mobile/Tablet: Floating Chat Button - hidden when chat is open */}
+            {isMobileOrTablet && hasStarted && !isChatOpen && (
+                <FloatingChatButton
+                    onClick={() => setIsChatOpen(true)}
+                    unreadCount={unreadCount}
+                    isStreaming={isStreaming}
+                />
+            )}
+
+            {/* Mobile/Tablet: Chat Overlay */}
+            {isMobileOrTablet && (
+                <ChatOverlay
+                    isOpen={isChatOpen}
+                    onClose={() => setIsChatOpen(false)}
+                >
+                    {/* Messages Area */}
+                    <div
+                        ref={isChatOpen ? chatContainerRef : null}
+                        className="custom-scrollbar"
+                        onScroll={handleChatScroll}
+                        style={{
+                            flex: 1,
+                            minHeight: 0,
+                            padding: '1rem',
+                            overflowY: 'auto',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '1rem'
+                        }}
+                    >
+                        {messages.map((msg, idx) => {
+                            if (msg.type === 'auto_fix') {
+                                return (
+                                    <div key={idx} style={{
+                                        alignSelf: 'center',
+                                        width: '90%',
+                                        padding: '0.5rem',
+                                        border: '1px dashed #ff4444',
+                                        background: 'rgba(255, 68, 68, 0.05)',
+                                        borderRadius: '4px',
+                                        fontSize: '0.75rem',
+                                        color: '#ff6666',
+                                        marginBottom: '0.5rem',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.5rem'
+                                    }}>
+                                        <AlertTriangle size={14} />
+                                        <span>{msg.content}</span>
+                                    </div>
+                                );
+                            }
+
+                            return (
+                                <div key={idx} style={{
+                                    alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
+                                    maxWidth: '85%',
+                                    padding: '1rem',
+                                    background: msg.role === 'user' ? 'rgba(119, 123, 214, 0.15)' : 'var(--bg-tertiary)',
+                                    border: `1px solid ${msg.role === 'user' ? 'rgba(119, 123, 214, 0.3)' : 'var(--border-primary)'}`,
+                                    fontSize: '0.875rem',
+                                    borderRadius: '12px'
+                                }}>
+                                    <p style={{ marginBottom: '0.25rem', fontSize: '0.7rem', textTransform: 'uppercase', color: '#ffffff' }}>
+                                        {msg.role}
+                                    </p>
+                                    {msg.image && (
+                                        <img src={msg.image.base64} alt="attached" style={{ maxWidth: '100%', maxHeight: '150px', borderRadius: '8px', marginBottom: '0.5rem' }} />
+                                    )}
+                                    <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                                        {msg.role === 'assistant' ? (
+                                            <CollapsibleCodeBlock content={msg.content} canViewCodeBlocks={canViewCodeBlocks} />
+                                        ) : msg.content}
+                                    </div>
+                                </div>
+                            );
+                        })}
+                        <div ref={messagesEndRef} />
+                    </div>
+
+                    {/* Input Area */}
+                    <div style={{
+                        padding: '1rem',
+                        borderTop: '1px solid var(--border-primary)',
+                        flexShrink: 0
+                    }}>
+                        {attachedImage && (
+                            <div style={{
+                                marginBottom: '0.5rem',
+                                padding: '0.5rem',
+                                background: 'var(--bg-tertiary)',
+                                borderRadius: '8px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.5rem'
+                            }}>
+                                <img src={attachedImage.base64} alt="preview" style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '4px' }} />
+                                <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{attachedImage.name}</span>
+                                <button onClick={() => setAttachedImage(null)} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.25rem' }}>✕</button>
+                            </div>
+                        )}
+
+                        <div style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            background: '#1a1a1a',
+                            border: '1px solid var(--border-primary)',
+                            borderRadius: '12px',
+                            padding: '0.75rem',
+                            gap: '0.5rem'
+                        }}>
+                            <textarea
+                                className="input"
+                                placeholder={isStreaming ? "Generating..." : "What would you like to build?"}
+                                value={input}
+                                onChange={(e) => {
+                                    setInput(e.target.value);
+                                    e.target.style.height = 'auto';
+                                    e.target.style.height = `${Math.min(e.target.scrollHeight, 150)}px`;
+                                }}
+                                onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.shiftKey) {
+                                        e.preventDefault();
+                                        if (!isStreaming) handleSend();
+                                    }
+                                }}
+                                disabled={isStreaming}
+                                rows={1}
+                                style={{
+                                    width: '100%',
+                                    opacity: isStreaming ? 0.5 : 1,
+                                    resize: 'none',
+                                    padding: '0 0.5rem',
+                                    lineHeight: '1.5',
+                                    background: 'transparent',
+                                    border: 'none',
+                                    outline: 'none',
+                                    minHeight: '24px',
+                                    maxHeight: '150px',
+                                    color: 'var(--text-primary)',
+                                    fontSize: '16px'
+                                }}
+                            />
+
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                <label style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    padding: '0.5rem',
+                                    color: 'var(--text-muted)',
+                                    cursor: 'pointer',
+                                    borderRadius: '6px'
+                                }}>
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        onChange={(e) => {
+                                            const file = e.target.files?.[0];
+                                            if (file && file.type.startsWith('image/')) {
+                                                const reader = new FileReader();
+                                                reader.onload = (ev) => {
+                                                    setAttachedImage({
+                                                        base64: ev.target.result,
+                                                        name: file.name,
+                                                        type: file.type,
+                                                        size: file.size
+                                                    });
+                                                };
+                                                reader.readAsDataURL(file);
+                                            }
+                                            e.target.value = '';
+                                        }}
+                                        style={{ display: 'none' }}
+                                    />
+                                    <ImageIcon size={20} />
+                                </label>
+
+                                {isStreaming ? (
+                                    <button
+                                        onClick={handleStop}
+                                        style={{
+                                            background: '#333',
+                                            color: '#ff4444',
+                                            border: 'none',
+                                            borderRadius: '50%',
+                                            width: '36px',
+                                            height: '36px',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        <StopCircle size={18} />
+                                    </button>
+                                ) : (
+                                    <button
+                                        onClick={handleSend}
+                                        style={{
+                                            background: '#333',
+                                            color: 'var(--text-primary)',
+                                            border: 'none',
+                                            borderRadius: '50%',
+                                            width: '36px',
+                                            height: '36px',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            cursor: 'pointer',
+                                            opacity: input.trim() || attachedImage ? 1 : 0.5
+                                        }}
+                                        disabled={!input.trim() && !attachedImage}
+                                    >
+                                        <Send size={18} />
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                </ChatOverlay>
+            )}
         </div >
     );
 }

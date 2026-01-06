@@ -1,14 +1,22 @@
 import React, { useState, useEffect } from 'react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useLocation } from 'react-router-dom';
 import { TopBar } from './TopBar';
 import { Modal } from './Modal';
 import { Smartphone } from 'lucide-react';
 
 export function Layout() {
+    const location = useLocation();
     const [showMobileModal, setShowMobileModal] = useState(false);
 
     useEffect(() => {
         const checkMobile = () => {
+            // Skip modal for Editor page - it handles its own responsive layout
+            const isEditorPage = location.pathname.startsWith('/editor');
+            if (isEditorPage) {
+                setShowMobileModal(false);
+                return;
+            }
+
             const userAgent = navigator.userAgent || navigator.vendor || window.opera;
             if (/android/i.test(userAgent) || /iPad|iPhone|iPod/.test(userAgent) && !window.MSStream) {
                 setShowMobileModal(true);
@@ -19,7 +27,7 @@ export function Layout() {
         };
 
         checkMobile();
-    }, []);
+    }, [location.pathname]);
 
     return (
         <div className="layout" style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
@@ -63,7 +71,7 @@ export function Layout() {
                             Carbon is currently designed for desktop usage to give you the best development experience.
                         </p>
                         <p style={{ fontSize: '0.875rem', marginTop: '1rem', color: 'var(--accent-primary)' }}>
-                            We are working hard on a dedicated mobile app to bring the full power of Carbon to your phone!
+                            We are working hard on a dedicated mobile app to bring the full power of Carbon to your phone! In the meantime we did our best to make the mobile view experience seamless but there may be bugs. Thanks again for trying Carbon!
                         </p>
                     </div>
                 </div>

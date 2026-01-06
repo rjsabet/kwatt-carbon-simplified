@@ -308,3 +308,68 @@ pre[class*="language-"] {
     content: '...';
   }
 }
+
+/* Mobile/Tablet Responsive Styles */
+@media (max-width: 1024px) {
+  /* Touch-friendly buttons */
+  .btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+@media (max-width: 768px) {
+  /* Prevent iOS zoom on input focus */
+  .input,
+  textarea.input,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* Spin animation for loader */
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* FAB streaming pulse animation */
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.8);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1.5);
+    opacity: 0;
+  }
+}
+
+.chat-fab-streaming::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid var(--accent-primary);
+  animation: pulse-ring 1.5s infinite;
+}
+
+/* Chat overlay slide-in animation */
+@keyframes slideInFromLeft {
+  from {
+    transform: translateX(-100%);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.chat-overlay-panel {
+  animation: slideInFromLeft 0.3s ease-out;
+}
