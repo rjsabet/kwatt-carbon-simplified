@@ -1,5 +1,18 @@
 import { supabase } from '../lib/supabase';
 
+/**
+ * Custom error class for rate limit errors
+ */
+export class RateLimitError extends Error {
+    constructor(message, dailyLimit, used, resetAt) {
+        super(message);
+        this.name = 'RateLimitError';
+        this.dailyLimit = dailyLimit;
+        this.used = used;
+        this.resetAt = resetAt;
+    }
+}
+
 export const initiateHosting = async (projectId, domain, plan, files) => {
     // Filter binary files if needed, similar to original logic
     const BINARY_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.webp', '.mp4', '.webm', '.mp3', '.pdf', '.woff', '.woff2', '.ttf'];
@@ -17,7 +30,58 @@ export const initiateHosting = async (projectId, domain, plan, files) => {
         }
     });
 
-    if (error) throw error;
+    if (error) {
+        // Check if this is a rate limit error (429)
+        // Supabase functions.invoke returns errors with context
+        const errorMessage = error.message || '';
+        const errorContext = error.context || {};
+
+        // Try to parse error details from the response
+        try {
+            // The edge function returns JSON with error details
+            if (errorContext.body) {
+                const errorData = typeof errorContext.body === 'string'
+                    ? JSON.parse(errorContext.body)
+                    : errorContext.body;
+
+                if (errorData.error === 'RATE_LIMIT_EXCEEDED') {
+                    throw new RateLimitError(
+                        errorData.message || 'Rate limit exceeded',
+                        errorData.daily_limit,
+                        errorData.used,
+                        errorData.reset_at
+                    );
+                }
+
+                // Re-throw with the actual error message from edge function
+                if (errorData.error || errorData.message) {
+                    throw new Error(errorData.message || errorData.error);
+                }
+            }
+        } catch (parseError) {
+            // If it's already a RateLimitError, re-throw it
+            if (parseError instanceof RateLimitError) {
+                throw parseError;
+            }
+            // Otherwise, check for rate limit in the error message
+            if (errorMessage.includes('RATE_LIMIT') || errorMessage.includes('429')) {
+                throw new RateLimitError(errorMessage, null, null, null);
+            }
+        }
+
+        throw error;
+    }
+
+    // Check if data contains an error response (edge function returned error as JSON)
+    if (data && data.error === 'RATE_LIMIT_EXCEEDED') {
+        throw new RateLimitError(
+            data.message || 'Rate limit exceeded',
+            data.daily_limit,
+            data.used,
+            data.reset_at
+        );
+    }
+
     return data;
 };
 

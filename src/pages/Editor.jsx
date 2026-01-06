@@ -14,11 +14,12 @@ import { DeploymentModal } from '../components/DeploymentModal';
 import { Modal } from '../components/Modal';
 import { FloatingChatButton } from '../components/FloatingChatButton';
 import { ChatOverlay } from '../components/ChatOverlay';
+import { SupabaseConnectionButton } from '../components/SupabaseConnectionButton';
 
 // INJECTED SCRIPT FOR PREVIEW INTERACTIVITY
 const PREVIEW_TOOLS_CODE = `
 (function() {
-    console.log('[PreviewTools] Initializing...');
+    // console.log('[PreviewTools] Initializing...');
 
     // Helper to safely serialize any value to a string (prevents DataCloneError)
     function safeStringify(value) {
@@ -168,6 +169,7 @@ export function Editor() {
     const [files, setFiles] = useState([]);
     const [loadingFiles, setLoadingFiles] = useState(true);
     const [projectName, setProjectName] = useState('');
+    const [project, setProject] = useState(null);
 
     // Chat State
     const [input, setInput] = useState('');
@@ -289,12 +291,15 @@ export function Editor() {
                 // 0. Get Project Name
                 const { data: projectData } = await supabase
                     .from('projects')
-                    .select('name')
+                    .select('*')
                     .eq('id', id)
                     .single();
 
-                if (projectData?.name) {
-                    setProjectName(projectData.name);
+                if (projectData) {
+                    setProject(projectData);
+                    if (projectData.name) {
+                        setProjectName(projectData.name);
+                    }
                 }
 
                 // 1. Get Files
@@ -1010,7 +1015,7 @@ export default function App() {
         reader.onload = (ev) => {
             const base64 = ev.target.result;
             const fileName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-            const assetPath = `/src/assets/${fileName}`;
+            const assetPath = `/public/${fileName}`;
 
             // 1. Add file to project
             updateFile(assetPath, base64); // Logic to handle binary might be needed? Sandpack supports data urls?
@@ -1074,7 +1079,7 @@ export default function App() {
 
         // Construct a message to the AI
         const prompt = contextMenu.target.isImage
-            ? `I want to replace the image (src="${contextMenu.target.src}") with this new image. Please save it to /src/assets/${assetName} and update the code to import and use it.`
+            ? `I want to replace the image (src="${contextMenu.target.src}") with this new image. Please save it to /public/${assetName} and update the code to import and use it.`
             : `I want to replace the video (src="${contextMenu.target.src}") with this link: "${newSrc}". Update the code.`;
 
         // If image, we need to provide the image data to the AI?
@@ -1083,7 +1088,7 @@ export default function App() {
             // We can add the file ourselves
             // But Sandpack needs it to be in `files`.
             // Update local state
-            const assetPath = `/src/assets/${assetName}`;
+            const assetPath = `/public/${assetName}`;
             updateFile(assetPath, newSrc); // newSrc is Base64 here
         }
 
@@ -2272,6 +2277,11 @@ export default function App() {
 
                             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                                 <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Status: <span style={{ color: status === 'LIVE' ? 'var(--accent-primary)' : 'var(--text-primary)' }}>{status}</span></span>
+                                <SupabaseConnectionButton
+                                    isConnected={!!project?.supabase_project_url}
+                                    disabled={true}
+                                    isPro={subscription?.plan === 'pro'}
+                                />
                                 <button
                                     className="btn btn-primary"
                                     style={{ fontSize: '0.75rem', padding: '0.4rem 0.8rem', opacity: status === 'DEPLOYING' ? 0.5 : 1 }}
@@ -2534,6 +2544,11 @@ root.render(
                             onClose={() => setIsDeployModalOpen(false)}
                             projectId={id}
                             files={files}
+                            projectName={projectName}
+                            supabaseConfig={project?.supabase_project_url ? {
+                                projectUrl: project.supabase_project_url,
+                                anonKey: project.supabase_anon_key
+                            } : null}
                         />
 
                         {/* Generic Alert Replacement Modal */}

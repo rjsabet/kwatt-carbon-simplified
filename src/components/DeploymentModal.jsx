@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { X, Globe, Download, CreditCard, CheckCircle, Loader, Copy, AlertCircle, ArrowRight, Lock } from 'lucide-react';
-import { initiateHosting, checkDeploymentStatus, finalizeDeployment } from '../utils/deployment';
+import { initiateHosting, checkDeploymentStatus, finalizeDeployment, RateLimitError } from '../utils/deployment';
 import JSZip from 'jszip';
 import './DeploymentModal.css';
 import { useSubscription } from '../hooks/useSubscription';
 import { UpgradeModal } from './UpgradeModal';
+import { mergeWithTemplate } from '../utils/viteProjectTemplate';
 
-export function DeploymentModal({ isOpen, onClose, projectId, files }) {
+export function DeploymentModal({ isOpen, onClose, projectId, files, projectName, supabaseConfig }) {
     const [step, setStep] = useState('DOMAIN_SELECTION'); // DOMAIN_SELECTION, HOSTING_INPUT, PROVISIONING, INSTRUCTIONS, POLLING, SUCCESS
     const [plan, setPlan] = useState(null);
     const [domain, setDomain] = useState('');
@@ -19,6 +20,7 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
     const [pollStartTime, setPollStartTime] = useState(null);
     const [showUpgradeModal, setShowUpgradeModal] = useState(false);
     const [upgradeReason, setUpgradeReason] = useState('deploy_feature');
+    const [rateLimitInfo, setRateLimitInfo] = useState(null);
 
     const { subscription, canDeploy } = useSubscription();
 
@@ -67,7 +69,7 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
         }
     };
 
-    // Download Handler
+    // Download Handler - creates a complete Vite React project
     const handleDownload = async () => {
         // Check if user can download
         if (!canDeploy('download')) {
@@ -78,18 +80,22 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
 
         try {
             const zip = new JSZip();
-            files.forEach(file => {
-                // Remove leading slash (zip structure)
-                const path = file.path.startsWith('/') ? file.path.slice(1) : file.path;
-                zip.file(path, file.content);
+
+            // Merge user files with Vite template for a complete project
+            const allFiles = mergeWithTemplate(files, projectName, supabaseConfig);
+
+            // Add all files to zip
+            Object.entries(allFiles).forEach(([path, content]) => {
+                zip.file(path, content);
             });
+
             const content = await zip.generateAsync({ type: "blob" });
 
             // Trigger download
             const url = window.URL.createObjectURL(content);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `project-${projectId}.zip`;
+            a.download = `${(projectName || 'project').toLowerCase().replace(/\s+/g, '-')}.zip`;
             a.click();
             window.URL.revokeObjectURL(url);
             onClose();
@@ -113,6 +119,7 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
         if (!domain) return setError("Domain is required");
         setLoading(true);
         setError(null);
+        setRateLimitInfo(null);
         try {
             // 1. Initiate Hosting (Mock Payment + S3/ACM/Zone)
             const result = await initiateHosting(projectId, domain, plan, files);
@@ -120,7 +127,21 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
             setStep('INSTRUCTIONS');
         } catch (err) {
             console.error(err);
-            setError(err.message || "Failed to initiate hosting");
+
+            // Handle rate limit errors
+            if (err instanceof RateLimitError) {
+                setError(`${err.message} (${err.used}/${err.dailyLimit} used today)`);
+                setRateLimitInfo({
+                    used: err.used,
+                    limit: err.dailyLimit,
+                    resetAt: err.resetAt
+                });
+            } else if (err.message?.includes('PLAN_LIMIT') || err.message?.includes('Pro subscription')) {
+                setUpgradeReason('deploy_domain');
+                setShowUpgradeModal(true);
+            } else {
+                setError(err.message || "Failed to initiate hosting");
+            }
         } finally {
             setLoading(false);
         }
@@ -251,6 +272,30 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
                         <div className="deploy-error-box">
                             <AlertCircle size={20} />
                             {error}
+                        </div>
+                    )}
+
+                    {rateLimitInfo && (
+                        <div className="deploy-rate-limit-banner" style={{
+                            background: 'rgba(239, 68, 68, 0.1)',
+                            border: '1px solid rgba(239, 68, 68, 0.3)',
+                            borderRadius: '8px',
+                            padding: '1rem',
+                            marginBottom: '1rem',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.75rem'
+                        }}>
+                            <AlertCircle style={{ color: '#ef4444', flexShrink: 0 }} size={20} />
+                            <div>
+                                <p style={{ fontWeight: 500, color: '#fecaca', marginBottom: '0.25rem' }}>
+                                    Daily Deployment Limit Reached
+                                </p>
+                                <p style={{ fontSize: '0.875rem', color: '#9ca3af' }}>
+                                    You've used {rateLimitInfo.used} of {rateLimitInfo.limit} deployments today.
+                                    {rateLimitInfo.resetAt && ` Limit resets ${new Date(rateLimitInfo.resetAt).toLocaleString()}.`}
+                                </p>
+                            </div>
                         </div>
                     )}
 

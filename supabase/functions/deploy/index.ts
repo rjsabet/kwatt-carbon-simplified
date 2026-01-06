@@ -1,5 +1,6 @@
 
 import { createClient } from 'jsr:@supabase/supabase-js@2'
+import JSZip from 'npm:jszip'
 import {
     S3Client,
     CreateBucketCommand,
@@ -92,7 +93,87 @@ Deno.serve(async (req) => {
             const { domain, plan, files } = body;
             if (!domain) throw new Error("Domain is required");
 
-            // A. Mock Payment (Stripe would go here)
+            // A. Create admin client for subscription and rate limit checks
+            const supabaseAdmin = createClient(
+                Deno.env.get('SUPABASE_URL') ?? '',
+                Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+            );
+
+            // B. Check user subscription
+            const { data: subscription, error: subError } = await supabaseAdmin
+                .from('subscriptions')
+                .select('plan, status')
+                .eq('user_id', user.id)
+                .single();
+
+            if (subError || !subscription) {
+                return new Response(JSON.stringify({
+                    error: 'NO_SUBSCRIPTION',
+                    message: 'You need an active subscription to deploy.'
+                }), {
+                    status: 403,
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                });
+            }
+
+            // C. Get plan limits
+            const { data: planLimits } = await supabaseAdmin
+                .from('plan_limits')
+                .select('can_deploy_domain, daily_deploy_limit')
+                .eq('plan', subscription.plan)
+                .single();
+
+            if (!planLimits?.can_deploy_domain) {
+                return new Response(JSON.stringify({
+                    error: 'PLAN_LIMIT',
+                    message: 'Custom domain deployment requires a Pro subscription.',
+                    upgrade_required: true
+                }), {
+                    status: 403,
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                });
+            }
+
+            // D. Check daily deployment count (rate limiting)
+            const { data: dailyCount } = await supabaseAdmin
+                .rpc('get_daily_deployment_count', { p_user_id: user.id });
+
+            if (dailyCount >= (planLimits.daily_deploy_limit || 0)) {
+                // Log the rate-limited attempt
+                await supabaseAdmin.from('deployment_logs').insert({
+                    user_id: user.id,
+                    project_id: projectId,
+                    action: 'init_hosting',
+                    status: 'rate_limited',
+                    error_message: `Daily limit of ${planLimits.daily_deploy_limit} deployments exceeded`
+                });
+
+                const resetAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+                return new Response(JSON.stringify({
+                    error: 'RATE_LIMIT_EXCEEDED',
+                    message: `You have reached your daily deployment limit of ${planLimits.daily_deploy_limit}. Try again tomorrow.`,
+                    daily_limit: planLimits.daily_deploy_limit,
+                    used: dailyCount,
+                    reset_at: resetAt
+                }), {
+                    status: 429,
+                    headers: {
+                        ...corsHeaders,
+                        'Content-Type': 'application/json',
+                        'Retry-After': '86400'
+                    }
+                });
+            }
+
+            // E. Log deployment start
+            await supabaseAdmin.from('deployment_logs').insert({
+                user_id: user.id,
+                project_id: projectId,
+                action: 'init_hosting',
+                status: 'started'
+            });
+
             console.log(`Processing ${plan} payment for ${domain}`);
 
             // B. Upload Files to S3
@@ -132,22 +213,154 @@ Deno.serve(async (req) => {
                 }
             }))
 
-            // Upload
-            for (const file of files) {
-                let contentType = 'application/octet-stream'
-                if (file.path.endsWith('.html')) contentType = 'text/html'
-                if (file.path.endsWith('.css')) contentType = 'text/css'
-                if (file.path.endsWith('.js') || file.path.endsWith('.jsx')) contentType = 'application/javascript'
+            // F. Package source code for GitHub Actions build
+            const zip = new JSZip();
 
-                await s3.send(new PutObjectCommand({
-                    Bucket: bucketName,
-                    Key: file.path.replace(/^\//, ''),
-                    Body: file.content,
-                    ContentType: contentType
-                }))
+            // Add Vite project template files
+            const viteConfig = `import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+
+export default defineConfig({
+  plugins: [react()],
+})`;
+
+            const packageJson = JSON.stringify({
+                "name": "user-project",
+                "private": true,
+                "version": "0.0.0",
+                "type": "module",
+                "scripts": {
+                    "dev": "vite",
+                    "build": "vite build",
+                    "preview": "vite preview"
+                },
+                "dependencies": {
+                    "react": "^18.3.1",
+                    "react-dom": "^18.3.1"
+                },
+                "devDependencies": {
+                    "@vitejs/plugin-react": "^4.3.4",
+                    "vite": "^6.0.5"
+                }
+            }, null, 2);
+
+            const indexHtml = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>React App</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>`;
+
+            const mainJsx = `import React from 'react'
+import ReactDOM from 'react-dom/client'
+import App from './App.jsx'
+import './index.css'
+
+ReactDOM.createRoot(document.getElementById('root')).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+)`;
+
+            // Add template files
+            zip.file('vite.config.js', viteConfig);
+            zip.file('package.json', packageJson);
+            zip.file('index.html', indexHtml);
+
+            // Check if user has main.jsx, if not add template
+            const hasMainJsx = files.some((f: { path: string }) =>
+                f.path === '/src/main.jsx' || f.path === 'src/main.jsx'
+            );
+            if (!hasMainJsx) {
+                zip.file('src/main.jsx', mainJsx);
             }
 
-            // C. Create Hosted Zone
+            // Add user files
+            for (const file of files) {
+                const path = file.path.startsWith('/') ? file.path.slice(1) : file.path;
+                // Skip package.json as we provide our own
+                if (path === 'package.json') continue;
+                // Skip internal config
+                if (path === '.project-config.json') continue;
+                zip.file(path, file.content);
+            }
+
+            // Generate zip buffer
+            const zipBuffer = await zip.generateAsync({ type: 'uint8array' });
+
+            // G. Upload to Supabase Storage
+            const storagePath = `${projectId}/${Date.now()}-source.zip`;
+            const { error: uploadError } = await supabaseAdmin.storage
+                .from('deployment-sources')
+                .upload(storagePath, zipBuffer, {
+                    contentType: 'application/zip',
+                    upsert: true
+                });
+
+            if (uploadError) {
+                console.error('Storage upload error:', uploadError);
+                throw new Error(`Failed to upload source: ${uploadError.message}`);
+            }
+
+            // H. Create signed URL (1 hour expiry)
+            const { data: signedUrlData, error: signedUrlError } = await supabaseAdmin.storage
+                .from('deployment-sources')
+                .createSignedUrl(storagePath, 3600);
+
+            if (signedUrlError || !signedUrlData?.signedUrl) {
+                throw new Error('Failed to create signed URL for source');
+            }
+
+            // I. Get project's Supabase config (if connected)
+            const { data: projectData } = await supabaseAdmin
+                .from('projects')
+                .select('supabase_project_url, supabase_anon_key')
+                .eq('id', projectId)
+                .single();
+
+            // J. Trigger GitHub Action
+            const githubToken = Deno.env.get('GITHUB_PAT');
+            const githubRepo = Deno.env.get('GITHUB_REPO'); // format: owner/repo
+
+            if (githubToken && githubRepo) {
+                const dispatchResponse = await fetch(`https://api.github.com/repos/${githubRepo}/dispatches`, {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': `token ${githubToken}`,
+                        'Accept': 'application/vnd.github.v3+json',
+                        'Content-Type': 'application/json',
+                        'User-Agent': 'kwatt-deploy-function'
+                    },
+                    body: JSON.stringify({
+                        event_type: 'deploy_project',
+                        client_payload: {
+                            project_id: projectId,
+                            source_url: signedUrlData.signedUrl,
+                            bucket_name: bucketName,
+                            supabase_url: projectData?.supabase_project_url || '',
+                            supabase_anon_key: projectData?.supabase_anon_key || '',
+                            distribution_id: '' // Will be set after CloudFront creation
+                        }
+                    })
+                });
+
+                if (!dispatchResponse.ok) {
+                    const errorText = await dispatchResponse.text();
+                    console.error('GitHub dispatch error:', errorText);
+                    // Continue anyway - we can build manually or retry
+                }
+            } else {
+                console.warn('GitHub PAT or REPO not configured - skipping GitHub Actions trigger');
+            }
+
+            // K. Create Hosted Zone
             // Note: In real world, check if exists first.
             const callerRef = crypto.randomUUID();
             const zoneRes = await route53.send(new CreateHostedZoneCommand({
@@ -354,6 +567,56 @@ Deno.serve(async (req) => {
                 status: 'live',
                 url: `https://${project.custom_domain}`
             }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+        }
+
+        // Handle GitHub Actions build completion callback
+        if (action === 'build_complete') {
+            const { status: buildStatus, error: buildError } = body;
+
+            // Create admin client for logging
+            const supabaseAdmin = createClient(
+                Deno.env.get('SUPABASE_URL') ?? '',
+                Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+            );
+
+            if (buildStatus === 'success') {
+                // Update deployment status - build complete, waiting for DNS
+                await supabaseAdmin.from('projects').update({
+                    deployment_status: 'provisioning'
+                }).eq('id', projectId);
+
+                // Log successful build
+                await supabaseAdmin.from('deployment_logs').insert({
+                    project_id: projectId,
+                    user_id: user.id,
+                    action: 'build',
+                    status: 'success'
+                });
+
+                return new Response(JSON.stringify({
+                    success: true,
+                    message: 'Build completed successfully'
+                }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+            } else {
+                // Build failed
+                await supabaseAdmin.from('projects').update({
+                    deployment_status: 'failed'
+                }).eq('id', projectId);
+
+                // Log failed build
+                await supabaseAdmin.from('deployment_logs').insert({
+                    project_id: projectId,
+                    user_id: user.id,
+                    action: 'build',
+                    status: 'failed',
+                    error_message: buildError || 'Build failed'
+                });
+
+                return new Response(JSON.stringify({
+                    success: false,
+                    error: buildError || 'Build failed'
+                }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+            }
         }
 
         throw new Error(`Unknown action: ${action}`)
