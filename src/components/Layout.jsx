@@ -1,14 +1,73 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { Outlet } from 'react-router-dom';
 import { TopBar } from './TopBar';
+import { Modal } from './Modal';
+import { Smartphone } from 'lucide-react';
 
 export function Layout() {
+    const [showMobileModal, setShowMobileModal] = useState(false);
+
+    useEffect(() => {
+        const checkMobile = () => {
+            const userAgent = navigator.userAgent || navigator.vendor || window.opera;
+            if (/android/i.test(userAgent) || /iPad|iPhone|iPod/.test(userAgent) && !window.MSStream) {
+                setShowMobileModal(true);
+            } else if (window.innerWidth < 768) {
+                // Also check screen width as fallback
+                setShowMobileModal(true);
+            }
+        };
+
+        checkMobile();
+    }, []);
+
     return (
         <div className="layout" style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
             <TopBar />
             <main style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
                 <Outlet />
             </main>
+
+            {/* Mobile Experience Modal */}
+            <Modal
+                isOpen={showMobileModal}
+                onClose={() => setShowMobileModal(false)}
+                title="Mobile App Coming Soon"
+                footer={
+                    <button
+                        onClick={() => setShowMobileModal(false)}
+                        className="btn btn-primary"
+                        style={{ width: '100%' }}
+                    >
+                        Got it
+                    </button>
+                }
+            >
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: '1rem' }}>
+                    <div style={{
+                        width: '64px',
+                        height: '64px',
+                        borderRadius: '50%',
+                        background: 'rgba(119, 123, 214, 0.1)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center'
+                    }}>
+                        <Smartphone size={32} style={{ color: 'var(--accent-primary)' }} />
+                    </div>
+                    <div>
+                        <p style={{ fontSize: '1rem', fontWeight: 500, color: 'var(--text-primary)', marginBottom: '0.5rem' }}>
+                            Optimized for Desktop
+                        </p>
+                        <p style={{ fontSize: '0.875rem' }}>
+                            Carbon is currently designed for desktop usage to give you the best development experience.
+                        </p>
+                        <p style={{ fontSize: '0.875rem', marginTop: '1rem', color: 'var(--accent-primary)' }}>
+                            We are working hard on a dedicated mobile app to bring the full power of Carbon to your phone!
+                        </p>
+                    </div>
+                </div>
+            </Modal>
         </div>
     );
 }

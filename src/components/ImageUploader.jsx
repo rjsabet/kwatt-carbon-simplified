@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useRef } from 'react';
 import { Image } from 'lucide-react';
+import { Modal } from './Modal';
 
 /**
  * ImageUploader - Image upload button with drag-drop support
@@ -11,6 +12,7 @@ import { Image } from 'lucide-react';
  */
 export function ImageUploader({ attachedImage, onImageAttach, onImageRemove }) {
     const [isDragging, setIsDragging] = useState(false);
+    const [errorModal, setErrorModal] = useState({ isOpen: false, message: '' });
     const fileInputRef = useRef(null);
 
     const handleFile = useCallback((file) => {
@@ -21,7 +23,10 @@ export function ImageUploader({ attachedImage, onImageAttach, onImageRemove }) {
 
         // Max size 10MB
         if (file.size > 10 * 1024 * 1024) {
-            alert('Image size must be less than 10MB');
+            setErrorModal({
+                isOpen: true,
+                message: 'Image size must be less than 10MB'
+            });
             return;
         }
 
@@ -78,67 +83,85 @@ export function ImageUploader({ attachedImage, onImageAttach, onImageRemove }) {
     }
 
     return (
-        <div
-            onDrop={handleDrop}
-            onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
-            style={{ position: 'relative' }}
-        >
-            {/* Drag overlay */}
-            {isDragging && (
-                <div style={{
-                    position: 'fixed',
-                    inset: 0,
-                    background: 'rgba(0, 255, 65, 0.1)',
-                    border: '2px dashed var(--accent-primary)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    zIndex: 1000,
-                    pointerEvents: 'none'
-                }}>
-                    <span style={{
-                        color: 'var(--accent-primary)',
-                        fontSize: '1rem',
-                        fontWeight: 600,
-                        background: 'var(--bg-secondary)',
-                        padding: '1rem 2rem',
-                        border: '1px solid var(--accent-primary)'
-                    }}>
-                        Drop image here
-                    </span>
-                </div>
-            )}
-
-            {/* Hidden file input */}
-            <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handleInputChange}
-                style={{ display: 'none' }}
-            />
-
-            {/* Image button */}
-            <button
-                onClick={handleClick}
-                style={{
-                    background: 'transparent',
-                    border: 'none',
-                    color: 'var(--text-muted)',
-                    cursor: 'pointer',
-                    padding: '0.5rem',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    transition: 'color 0.2s'
-                }}
-                onMouseEnter={(e) => e.currentTarget.style.color = 'var(--accent-primary)'}
-                onMouseLeave={(e) => e.currentTarget.style.color = 'var(--text-muted)'}
-                title="Attach image"
+        <>
+            <div
+                onDrop={handleDrop}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                style={{ position: 'relative' }}
             >
-                <Image size={18} />
-            </button>
-        </div>
+                {/* Drag overlay */}
+                {isDragging && (
+                    <div style={{
+                        position: 'fixed',
+                        inset: 0,
+                        background: 'rgba(0, 255, 65, 0.1)',
+                        border: '2px dashed var(--accent-primary)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        zIndex: 1000,
+                        pointerEvents: 'none'
+                    }}>
+                        <span style={{
+                            color: 'var(--accent-primary)',
+                            fontSize: '1rem',
+                            fontWeight: 600,
+                            background: 'var(--bg-secondary)',
+                            padding: '1rem 2rem',
+                            border: '1px solid var(--accent-primary)'
+                        }}>
+                            Drop image here
+                        </span>
+                    </div>
+                )}
+
+                {/* Hidden file input */}
+                <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleInputChange}
+                    style={{ display: 'none' }}
+                />
+
+                {/* Image button */}
+                <button
+                    onClick={handleClick}
+                    style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: 'var(--text-muted)',
+                        cursor: 'pointer',
+                        padding: '0.5rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        transition: 'color 0.2s'
+                    }}
+                    onMouseEnter={(e) => e.currentTarget.style.color = 'var(--accent-primary)'}
+                    onMouseLeave={(e) => e.currentTarget.style.color = 'var(--text-muted)'}
+                    title="Attach image"
+                >
+                    <Image size={18} />
+                </button>
+            </div>
+
+            <Modal
+                isOpen={errorModal.isOpen}
+                onClose={() => setErrorModal({ ...errorModal, isOpen: false })}
+                title="Upload Error"
+                footer={
+                    <button
+                        onClick={() => setErrorModal({ ...errorModal, isOpen: false })}
+                        className="btn btn-primary"
+                    >
+                        OK
+                    </button>
+                }
+            >
+                <p>{errorModal.message}</p>
+            </Modal>
+        </>
     );
 }

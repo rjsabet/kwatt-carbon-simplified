@@ -77,37 +77,78 @@ Deno.serve(async (req) => {
             { global: { headers: { Authorization: authHeader } } }
         );
 
-        // Verify user
-        const { data: { user }, error: authError } = await supabase.auth.getUser();
-        if (authError || !user) {
-            return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-                status: 401,
+        // Parse request body first
+        let body;
+        try {
+            body = await req.json();
+        } catch (e) {
+            console.error('[create-checkout] Failed to parse JSON body:', e);
+            return new Response(JSON.stringify({ error: 'Invalid JSON body' }), {
+                status: 400,
                 headers: { ...corsHeaders, 'Content-Type': 'application/json' }
             });
         }
 
-        // Parse request body
-        const { plan, userId } = await req.json();
+        const { plan, userId } = body;
+        console.log(`[create-checkout] Request received. Plan: "${plan}", UserId: "${userId}"`);
 
-        // Use the provided userId (for signup) or authenticated user's ID
+        // Verify user
+        let { data: { user }, error: authError } = await supabase.auth.getUser();
+
+        if (user) {
+            console.log('[create-checkout] User authenticated via session:', user.id);
+        } else {
+            console.log('[create-checkout] No session user found. AuthError:', authError?.message);
+        }
+
+        // Prepare Admin Client
+        const supabaseAdmin = createClient(
+            Deno.env.get('SUPABASE_URL') ?? '',
+            Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+        );
+
+        if (authError || !user) {
+            if (userId) {
+                // If no session but userId provided (signup flow), fetch user via Admin
+                const { data: userData, error: userError } = await supabaseAdmin.auth.admin.getUserById(userId);
+                if (userError || !userData.user) {
+                    console.error('[create-checkout] User not found via Admin:', userId, 'Error:', userError);
+                    return new Response(JSON.stringify({ error: 'User not found (Admin lookup failed)' }), {
+                        status: 400,
+                        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                    });
+                }
+                user = userData.user;
+                console.log('[create-checkout] Resolved user via Admin:', user.id);
+            } else {
+                console.error('[create-checkout] Unauthorized: No session and no userId provided');
+                return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+                    status: 401,
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                });
+            }
+        }
+
         const targetUserId = userId || user.id;
 
         if (!plan || !['basic', 'pro'].includes(plan)) {
-            return new Response(JSON.stringify({ error: 'Invalid plan. Must be "basic" or "pro"' }), {
+            console.error('[create-checkout] Invalid plan received:', plan);
+            return new Response(JSON.stringify({ error: `Invalid plan: "${plan}". Must be "basic" or "pro"` }), {
                 status: 400,
                 headers: { ...corsHeaders, 'Content-Type': 'application/json' }
             });
         }
 
         const stripe = getStripeClient();
-        const priceId = getPriceId(plan);
+        let priceId;
+        try {
+            priceId = getPriceId(plan);
+        } catch (e) {
+            console.error('[create-checkout] Price ID error:', e.message);
+            throw e;
+        }
 
         // Check if user already has a Stripe customer ID
-        const supabaseAdmin = createClient(
-            Deno.env.get('SUPABASE_URL') ?? '',
-            Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
-        );
-
         const { data: subscription } = await supabaseAdmin
             .from('subscriptions')
             .select('stripe_customer_id')
@@ -116,8 +157,23 @@ Deno.serve(async (req) => {
 
         let customerId = subscription?.stripe_customer_id;
 
-        // Create Stripe customer if not exists
+        // Verify existence on Stripe if we have an ID
+        if (customerId) {
+            try {
+                const existingCustomer = await stripe.customers.retrieve(customerId);
+                if (existingCustomer.deleted) {
+                    console.log('[create-checkout] Customer deleted on Stripe, creating new one.');
+                    customerId = null;
+                }
+            } catch (err) {
+                console.warn('[create-checkout] Failed to retrieve customer from Stripe (likely env mismatch), creating new one:', err.message);
+                customerId = null;
+            }
+        }
+
+        // Create Stripe customer if not exists or invalid
         if (!customerId) {
+            console.log('[create-checkout] Creating new Stripe customer for:', user.email);
             const customer = await stripe.customers.create({
                 email: user.email,
                 metadata: {
@@ -125,10 +181,18 @@ Deno.serve(async (req) => {
                 },
             });
             customerId = customer.id;
+
+            // Update subscription/user record with new customer ID if needed
+            // Ideally we should upsert into subscriptions or wherever stripe_customer_id is stored
+            // But usually manage-subscription handles this via webhook. 
+            // For now, checks are done so we proceed.
         }
 
         // Get the site URL for redirects
-        const siteUrl = Deno.env.get('SITE_URL') ?? 'http://localhost:5173';
+        let siteUrl = Deno.env.get('SITE_URL') ?? 'http://localhost:5173';
+        if (siteUrl.endsWith('/')) {
+            siteUrl = siteUrl.slice(0, -1);
+        }
 
         // Create Checkout Session
         const session = await stripe.checkout.sessions.create({
@@ -143,15 +207,19 @@ Deno.serve(async (req) => {
             mode: 'subscription',
             success_url: `${siteUrl}/auth?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
             cancel_url: `${siteUrl}/auth?checkout=canceled`,
-            metadata: {
-                user_id: targetUserId,
-                plan: plan,
-            },
             subscription_data: {
                 metadata: {
                     user_id: targetUserId,
                     plan: plan,
                 },
+            },
+            // Pre-fill email if possible to simplify checkout
+            customer_email: customerId ? undefined : user.email,
+            metadata: {
+                user_id: targetUserId,
+                plan: plan,
+                user_email: user.email,
+                user_name: user.user_metadata?.display_name || '',
             },
         });
 

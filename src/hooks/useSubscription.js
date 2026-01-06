@@ -9,7 +9,7 @@ export function useSubscription() {
     const { session } = useAuth();
     const [subscription, setSubscription] = useState(null);
     const [limits, setLimits] = useState(null);
-    const [usage, setUsage] = useState({ currentTokens: 0, projectCount: 0 });
+    const [usage, setUsage] = useState({ currentTokens: 0, inputTokens: 0, outputTokens: 0, projectCount: 0 });
     const [loading, setLoading] = useState(true);
 
     const fetchSubscription = useCallback(async () => {
@@ -19,24 +19,26 @@ export function useSubscription() {
         }
 
         try {
-            // Fetch subscription
-            const { data: subData, error: subError } = await supabase
+            // Fetch subscription (handle duplicates by taking latest)
+            const { data: subDataArray, error: subError } = await supabase
                 .from('subscriptions')
                 .select('*')
                 .eq('user_id', session.user.id)
-                .single();
+                .order('created_at', { ascending: false })
+                .limit(1);
 
-            if (subError && subError.code !== 'PGRST116') {
+            if (subError) {
                 console.error('Error fetching subscription:', subError);
             }
 
-            // If no subscription exists, user hasn't selected a plan yet
-            if (!subData) {
+            // If no subscription exists
+            if (!subDataArray || subDataArray.length === 0) {
                 setSubscription(null);
                 setLoading(false);
                 return;
             }
 
+            const subData = subDataArray[0];
             setSubscription(subData);
 
             // Fetch plan limits
@@ -63,8 +65,12 @@ export function useSubscription() {
                 console.error('Error fetching token usage:', tokenError);
             }
 
-            const totalTokens = tokenData?.reduce((acc, row) =>
-                acc + (row.input_tokens || 0) + (row.output_tokens || 0), 0) || 0;
+            const tokenTotals = tokenData?.reduce((acc, row) => ({
+                input: acc.input + (row.input_tokens || 0),
+                output: acc.output + (row.output_tokens || 0)
+            }), { input: 0, output: 0 }) || { input: 0, output: 0 };
+
+            const totalTokens = tokenTotals.input + tokenTotals.output;
 
             // Fetch project count
             const { count: projectCount, error: projectError } = await supabase
@@ -78,6 +84,8 @@ export function useSubscription() {
 
             setUsage({
                 currentTokens: totalTokens,
+                inputTokens: tokenTotals.input,
+                outputTokens: tokenTotals.output,
                 projectCount: projectCount || 0
             });
 

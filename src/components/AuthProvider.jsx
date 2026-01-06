@@ -25,7 +25,11 @@ export const AuthProvider = ({ children }) => {
     const value = {
         session,
         signIn: (email, password) => supabase.auth.signInWithPassword({ email, password }),
-        signUp: (email, password) => supabase.auth.signUp({ email, password }),
+        signUp: (email, password, options = {}) => supabase.auth.signUp({
+            email,
+            password,
+            options
+        }),
         signOut: () => supabase.auth.signOut(),
     }
 

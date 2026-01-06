@@ -265,15 +265,16 @@ export function DeploymentModal({ isOpen, onClose, projectId, files }) {
                                 onClick={handleDomainSelection}
                                 locked={!canDeploy('domain')}
                             />
-                            {/* Need a Domain */}
+                            {/* Need a Domain - Coming Soon, domain brokering under development
                             <SelectionCard
                                 title="Get a New Domain"
                                 subtitle="Coming Soon"
                                 description="I need to buy a domain name."
                                 disabled={true}
                                 icon={<CreditCard size={32} style={{ color: 'var(--text-secondary)', marginBottom: '1rem' }} />}
-                                onClick={() => { /* Open Search */ }}
+                                onClick={() => {}}
                             />
+                            */}
                             {/* Download Project */}
                             <SelectionCard
                                 title="Download Project"

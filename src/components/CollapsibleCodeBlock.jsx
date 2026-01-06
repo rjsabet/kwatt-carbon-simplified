@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, Lock } from 'lucide-react';
 import { CodeHighlighter, detectLanguage } from './CodeHighlighter';
 
 /**
@@ -11,7 +11,7 @@ import { CodeHighlighter, detectLanguage } from './CodeHighlighter';
  * - isStreaming: whether the content is still streaming
  * - isNewFile: whether this is a new file or modification
  */
-export function CollapsibleCodeBlock({ path, code, changes, isStreaming, isNewFile, type }) {
+export function CollapsibleCodeBlock({ path, code, changes, isStreaming, isNewFile, type, canExpand = true }) {
     const [isExpanded, setIsExpanded] = useState(false);
     const codeContainerRef = useRef(null);
 
@@ -37,23 +37,27 @@ export function CollapsibleCodeBlock({ path, code, changes, isStreaming, isNewFi
         }}>
             {/* Header - always visible */}
             <div
-                onClick={() => setIsExpanded(!isExpanded)}
+                onClick={() => canExpand && setIsExpanded(!isExpanded)}
                 style={{
                     display: 'flex',
                     alignItems: 'center',
                     gap: '0.5rem',
                     padding: '0.5rem 0.75rem',
-                    cursor: 'pointer',
+                    cursor: canExpand ? 'pointer' : 'default',
                     background: 'var(--bg-secondary)',
                     borderBottom: isExpanded ? '1px solid var(--border-primary)' : 'none',
                     userSelect: 'none'
                 }}
             >
-                {/* Chevron */}
-                {isExpanded ? (
-                    <ChevronDown size={14} style={{ color: 'var(--text-muted)' }} />
+                {/* Chevron or Lock icon */}
+                {canExpand ? (
+                    isExpanded ? (
+                        <ChevronDown size={14} style={{ color: 'var(--text-muted)' }} />
+                    ) : (
+                        <ChevronRight size={14} style={{ color: 'var(--text-muted)' }} />
+                    )
                 ) : (
-                    <ChevronRight size={14} style={{ color: 'var(--text-muted)' }} />
+                    <Lock size={14} style={{ color: 'var(--text-muted)' }} />
                 )}
 
                 {/* Status indicator */}

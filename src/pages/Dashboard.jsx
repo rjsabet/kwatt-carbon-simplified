@@ -5,21 +5,78 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../components/AuthProvider';
 import { useSubscription } from '../hooks/useSubscription';
 import { UpgradeModal } from '../components/UpgradeModal';
+import { Modal } from '../components/Modal';
+import { InitialPlanSelector } from '../components/InitialPlanSelector';
 
 export function Dashboard() {
     const navigate = useNavigate();
     const { session } = useAuth();
-    const { subscription, limits, usage, canCreateProject } = useSubscription();
+    const { subscription, limits, usage, canCreateProject, refreshSubscription } = useSubscription();
     const [projects, setProjects] = useState([]);
     const [loading, setLoading] = useState(true);
     const [creating, setCreating] = useState(false);
     const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+    const [alertModal, setAlertModal] = useState({ isOpen: false, title: '', content: '' });
+    const [showSuccessModal, setShowSuccessModal] = useState(false);
+    const [showWelcomeModal, setShowWelcomeModal] = useState(false);
+
+    // Modal States
+    const [createModal, setCreateModal] = useState({ isOpen: false, name: '', type: 'web' });
+    const [renameModal, setRenameModal] = useState({ isOpen: false, project: null, name: '' });
+    const [deleteModal, setDeleteModal] = useState({ isOpen: false, project: null });
 
     useEffect(() => {
+        let pollInterval;
+
         if (session) {
             fetchProjects();
+
+            // Check for checkout success
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('checkout') === 'success') {
+                setShowSuccessModal(true);
+
+                // Refresh subscription immediately
+                refreshSubscription();
+
+                // Start polling for subscription (in case webhook is slow)
+                // Poll every 2 seconds for 30 seconds max
+                let attempts = 0;
+                pollInterval = setInterval(async () => {
+                    attempts++;
+                    console.log('Polling for subscription...', attempts);
+                    await refreshSubscription();
+
+                    // We can't easily check the result of refreshSubscription here since it updates state
+                    // But if subscription becomes non-null, the component re-renders.
+                    // We can stop polling if we see subscription in the component scope? 
+                    // No, the closure captures the initial scope.
+                    // So we just run it for a while.
+
+                    if (attempts >= 15) {
+                        clearInterval(pollInterval);
+                    }
+                }, 2000);
+
+                // Clear the query param to prevent showing it again on reload?
+                // Left it for now as per previous logic.
+            }
         }
+
+        return () => {
+            if (pollInterval) clearInterval(pollInterval);
+        };
     }, [session]);
+
+    // Effect to stop polling if subscription is found? 
+    // Implementation detail: The polling interval in the previous effect triggers the hook's fetch.
+    useEffect(() => {
+        if (subscription && showSuccessModal) {
+            // Optional: could stop polling here if we had access to the interval ID, 
+            // but the interval is local to the other effect.
+            // The extra calls won't hurt much.
+        }
+    }, [subscription, showSuccessModal]);
 
     const fetchProjects = async () => {
         try {
@@ -37,21 +94,21 @@ export function Dashboard() {
         }
     };
 
-    const handleCreateProject = async (type = 'web') => {
+    const handleCreateProject = (type = 'web') => {
         // Check project limit before creating
         if (!canCreateProject()) {
             setShowUpgradeModal(true);
             return;
         }
+        setCreateModal({ isOpen: true, name: '', type });
+    };
+
+    const performCreateProject = async () => {
+        const { name, type } = createModal;
+        if (!name) return;
 
         setCreating(true);
         try {
-            const name = prompt('Enter Project Name:');
-            if (!name) {
-                setCreating(false);
-                return;
-            }
-
             const { data, error } = await supabase
                 .from('projects')
                 .insert([{
@@ -87,13 +144,63 @@ export function Dashboard() {
 
             if (seedError) console.error('Error seeding files:', seedError);
 
+            setCreateModal({ isOpen: false, name: '', type: 'web' });
             navigate(`/project/${data.id}`);
         } catch (err) {
             console.error('Error creating project:', err);
-            alert('Failed to create project');
+            setAlertModal({
+                isOpen: true,
+                title: 'Creation Failed',
+                content: 'Failed to create project. Please try again.'
+            });
         } finally {
             setCreating(false);
         }
+    };
+
+    const performRenameProject = async () => {
+        const { project, name } = renameModal;
+        if (!project || !name || name === project.name) {
+            setRenameModal({ isOpen: false, project: null, name: '' });
+            return;
+        }
+
+        const { error } = await supabase.from('projects')
+            .update({ name })
+            .eq('id', project.id);
+
+        if (error) {
+            console.error('Error updating project:', error);
+            setAlertModal({
+                isOpen: true,
+                title: 'Rename Failed',
+                content: 'Failed to rename project. Please try again.'
+            });
+        } else {
+            fetchProjects();
+        }
+        setRenameModal({ isOpen: false, project: null, name: '' });
+    };
+
+    const performDeleteProject = async () => {
+        const { project } = deleteModal;
+        if (!project) return;
+
+        const { error } = await supabase.from('projects')
+            .delete()
+            .eq('id', project.id);
+
+        if (error) {
+            console.error('Error deleting project:', error);
+            setAlertModal({
+                isOpen: true,
+                title: 'Deletion Failed',
+                content: 'Failed to delete project. Please try again.'
+            });
+        } else {
+            fetchProjects();
+        }
+        setDeleteModal({ isOpen: false, project: null });
     };
 
     const getTypeIcon = (type) => {
@@ -123,7 +230,7 @@ export function Dashboard() {
                     <div>
                         <h1 style={{ fontSize: '1.5rem', fontWeight: 400, letterSpacing: '0.05em' }}>MY PROJECTS</h1>
                         <p style={{ color: 'var(--text-secondary)', marginTop: '0.5rem', fontSize: '0.875rem' }}>
-                            Manage and deploy your agentic applications
+                            Manage and deploy your applications
                             {limits && (
                                 <span style={{ marginLeft: '0.5rem', color: 'var(--text-muted)' }}>
                                     ({usage.projectCount}/{limits.max_projects} projects)
@@ -184,21 +291,9 @@ export function Dashboard() {
 
                                     {/* Rename Button */}
                                     <button
-                                        onClick={async (e) => {
+                                        onClick={(e) => {
                                             e.stopPropagation();
-                                            const newName = prompt('Rename Project:', project.name);
-                                            if (newName && newName !== project.name) {
-                                                const { error } = await supabase.from('projects')
-                                                    .update({ name: newName })
-                                                    .eq('id', project.id);
-
-                                                if (error) {
-                                                    console.error('Error updating project:', error);
-                                                    alert('Failed to rename project');
-                                                } else {
-                                                    fetchProjects();
-                                                }
-                                            }
+                                            setRenameModal({ isOpen: true, project, name: project.name });
                                         }}
                                         style={{
                                             background: 'transparent',
@@ -216,20 +311,9 @@ export function Dashboard() {
 
                                     {/* Delete Button */}
                                     <button
-                                        onClick={async (e) => {
+                                        onClick={(e) => {
                                             e.stopPropagation();
-                                            if (window.confirm('Are you sure you want to delete this project? This action cannot be undone.')) {
-                                                const { error } = await supabase.from('projects')
-                                                    .delete()
-                                                    .eq('id', project.id);
-
-                                                if (error) {
-                                                    console.error('Error deleting project:', error);
-                                                    alert('Failed to delete project');
-                                                } else {
-                                                    fetchProjects();
-                                                }
-                                            }
+                                            setDeleteModal({ isOpen: true, project });
                                         }}
                                         style={{
                                             background: 'transparent',
@@ -302,7 +386,6 @@ export function Dashboard() {
                 </div>
             </div>
 
-            {/* Upgrade Modal */}
             <UpgradeModal
                 isOpen={showUpgradeModal}
                 onClose={() => setShowUpgradeModal(false)}
@@ -310,6 +393,272 @@ export function Dashboard() {
                 currentPlan={subscription?.plan || 'preview'}
                 suggestedPlan={subscription?.plan === 'basic' ? 'pro' : 'basic'}
             />
+
+            {/* General Alert Modal */}
+            <Modal
+                isOpen={alertModal.isOpen}
+                onClose={() => setAlertModal({ ...alertModal, isOpen: false })}
+                title={alertModal.title}
+                footer={
+                    <button
+                        onClick={() => setAlertModal({ ...alertModal, isOpen: false })}
+                        className="btn btn-primary"
+                    >
+                        OK
+                    </button>
+                }
+            >
+                <p>{alertModal.content}</p>
+            </Modal>
+
+            {/* Blocking Initial Plan Selector */}
+            {/* Show only if: not loading, no subscription, and not currently showing success/welcome modals (to prevent overlap during transition) */}
+            {(!loading && !subscription && !showSuccessModal && !showWelcomeModal) && (
+                <InitialPlanSelector
+                    onSuccess={() => {
+                        // Instead of reload, refresh subscription internally (already done in component)
+                        // and show welcome modal
+                        refreshSubscription();
+                        setShowWelcomeModal(true);
+                    }}
+                />
+            )}
+
+            {/* Subscription Success Modal (Paid Plans) */}
+            <Modal
+                isOpen={showSuccessModal}
+                onClose={() => { }} // Force user to use the button
+                title="Subscription Successful!"
+                footer={
+                    <button
+                        onClick={() => {
+                            setShowSuccessModal(false);
+                            setShowWelcomeModal(true);
+                            // Clear query params
+                            window.history.replaceState({}, document.title, window.location.pathname);
+                        }}
+                        className="btn btn-primary"
+                        style={{ width: '100%' }}
+                    >
+                        Continue to Projects
+                    </button>
+                }
+            >
+                <div style={{ textAlign: 'center', padding: '1rem' }}>
+                    <div style={{
+                        width: '64px', height: '64px',
+                        background: 'rgba(16, 185, 129, 0.1)',
+                        borderRadius: '50%',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        margin: '0 auto 1rem auto'
+                    }}>
+                        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#10B981" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
+                    </div>
+                    <p style={{ fontSize: '1.125rem', color: 'var(--text-primary)', marginBottom: '0.5rem' }}>
+                        Thank you for subscribing!
+                    </p>
+                    <p style={{ color: 'var(--text-secondary)' }}>
+                        Your account has been upgraded. You can now start building with Carbon.
+                    </p>
+                </div>
+            </Modal>
+
+            {/* Welcome Modal (All Users) */}
+            <Modal
+                isOpen={showWelcomeModal}
+                onClose={() => setShowWelcomeModal(false)}
+                title="Welcome to Carbon"
+                footer={
+                    <button
+                        onClick={() => setShowWelcomeModal(false)}
+                        className="btn btn-primary"
+                        style={{ width: '100%' }}
+                    >
+                        Let's Build!
+                    </button>
+                }
+            >
+                <div style={{ padding: '0.5rem' }}>
+                    <p style={{ marginBottom: '1.5rem', color: 'var(--text-secondary)' }}>
+                        Here are a few quick tips to help you get the most out of Carbon:
+                    </p>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                        <div style={{ display: 'flex', gap: '1rem' }}>
+                            <div style={{
+                                background: 'var(--bg-tertiary)', width: '32px', height: '32px',
+                                borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                flexShrink: 0
+                            }}>1</div>
+                            <div>
+                                <h4 style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.25rem' }}>Create a Project</h4>
+                                <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
+                                    Start by creating a new project from the dashboard. Choose "Web" for React apps.
+                                </p>
+                            </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '1rem' }}>
+                            <div style={{
+                                background: 'var(--bg-tertiary)', width: '32px', height: '32px',
+                                borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                flexShrink: 0
+                            }}>2</div>
+                            <div>
+                                <h4 style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.25rem' }}>Chat with AI</h4>
+                                <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
+                                    Use the chat interface to describe what you want to build. Be specific!
+                                </p>
+                            </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '1rem' }}>
+                            <div style={{
+                                background: 'var(--bg-tertiary)', width: '32px', height: '32px',
+                                borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                flexShrink: 0
+                            }}>3</div>
+                            <div>
+                                <h4 style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.25rem' }}>Iterate & Deploy</h4>
+                                <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
+                                    Refine your app with follow-up prompts, then deploy it to share with the world.
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </Modal>
+
+            {/* Create Project Modal */}
+            <Modal
+                isOpen={createModal.isOpen}
+                onClose={() => setCreateModal({ ...createModal, isOpen: false })}
+                title="Create New Project"
+                footer={
+                    <>
+                        <button
+                            onClick={() => setCreateModal({ ...createModal, isOpen: false })}
+                            className="btn"
+                            style={{ background: 'transparent', border: '1px solid var(--border-primary)', color: 'var(--text-secondary)' }}
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            onClick={performCreateProject}
+                            className="btn btn-primary"
+                            disabled={!createModal.name.trim() || creating}
+                        >
+                            {creating ? 'Creating...' : 'Create Project'}
+                        </button>
+                    </>
+                }
+            >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                    <div>
+                        <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.875rem', fontWeight: 500 }}>Project Name</label>
+                        <input
+                            type="text"
+                            value={createModal.name}
+                            onChange={(e) => setCreateModal({ ...createModal, name: e.target.value })}
+                            placeholder="My Awesome Project"
+                            style={{
+                                width: '100%',
+                                padding: '0.75rem',
+                                background: 'var(--bg-tertiary)',
+                                border: '1px solid var(--border-primary)',
+                                borderRadius: '6px',
+                                color: 'var(--text-primary)',
+                                outline: 'none'
+                            }}
+                            autoFocus
+                            onKeyDown={(e) => e.key === 'Enter' && performCreateProject()}
+                        />
+                    </div>
+                </div>
+            </Modal>
+
+            {/* Rename Project Modal */}
+            <Modal
+                isOpen={renameModal.isOpen}
+                onClose={() => setRenameModal({ ...renameModal, isOpen: false })}
+                title="Rename Project"
+                footer={
+                    <>
+                        <button
+                            onClick={() => setRenameModal({ ...renameModal, isOpen: false })}
+                            className="btn"
+                            style={{ background: 'transparent', border: '1px solid var(--border-primary)', color: 'var(--text-secondary)' }}
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            onClick={performRenameProject}
+                            className="btn btn-primary"
+                            disabled={!renameModal.name.trim()}
+                        >
+                            Save Changes
+                        </button>
+                    </>
+                }
+            >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                    <div>
+                        <label style={{ display: 'block', marginBottom: '0.5rem', fontSize: '0.875rem', fontWeight: 500 }}>Project Name</label>
+                        <input
+                            type="text"
+                            value={renameModal.name}
+                            onChange={(e) => setRenameModal({ ...renameModal, name: e.target.value })}
+                            style={{
+                                width: '100%',
+                                padding: '0.75rem',
+                                background: 'var(--bg-tertiary)',
+                                border: '1px solid var(--border-primary)',
+                                borderRadius: '6px',
+                                color: 'var(--text-primary)',
+                                outline: 'none'
+                            }}
+                            autoFocus
+                            onKeyDown={(e) => e.key === 'Enter' && performRenameProject()}
+                        />
+                    </div>
+                </div>
+            </Modal>
+
+            {/* Delete Project Modal */}
+            <Modal
+                isOpen={deleteModal.isOpen}
+                onClose={() => setDeleteModal({ ...deleteModal, isOpen: false })}
+                title="Delete Project"
+                footer={
+                    <>
+                        <button
+                            onClick={() => setDeleteModal({ ...deleteModal, isOpen: false })}
+                            className="btn"
+                            style={{ background: 'transparent', border: '1px solid var(--border-primary)', color: 'var(--text-secondary)' }}
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            onClick={performDeleteProject}
+                            className="btn"
+                            style={{
+                                background: '#dc2626',
+                                color: 'white',
+                                border: 'none'
+                            }}
+                        >
+                            Delete Project
+                        </button>
+                    </>
+                }
+            >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                    <p style={{ color: 'var(--text-secondary)' }}>
+                        Are you sure you want to delete <strong style={{ color: 'var(--text-primary)' }}>{deleteModal.project?.name}</strong>?
+                        This action cannot be undone.
+                    </p>
+                </div>
+            </Modal>
         </div>
 
     );

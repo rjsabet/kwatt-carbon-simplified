@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { AlertCircle, Eye, EyeOff, ArrowRight, Loader } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, ArrowRight, Loader, Mail, CheckCircle } from 'lucide-react';
 import { useAuth } from '../components/AuthProvider';
 import { useNavigate } from 'react-router-dom';
-import { PlanSelector } from '../components/PlanSelector';
+import { Modal } from '../components/Modal';
 import { supabase } from '../lib/supabase';
 
 // Carousel slides - replace placeholder images with your actual screenshots
@@ -39,11 +39,12 @@ export function Auth() {
     const [lastName, setLastName] = useState('');
     const [showPassword, setShowPassword] = useState(false);
     const [agreedToTerms, setAgreedToTerms] = useState(false);
-    const [selectedPlan, setSelectedPlan] = useState(null);
+
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
-    const [pendingUserId, setPendingUserId] = useState(null);
     const [currentSlide, setCurrentSlide] = useState(0);
+    const [showTermsModal, setShowTermsModal] = useState(false);
+    const [showPrivacyModal, setShowPrivacyModal] = useState(false);
 
     const { signIn, signUp } = useAuth();
     const navigate = useNavigate();
@@ -53,6 +54,15 @@ export function Auth() {
         const timer = setInterval(() => {
             setCurrentSlide((prev) => (prev + 1) % CAROUSEL_SLIDES.length);
         }, CAROUSEL_INTERVAL);
+
+        // Check for verification or reset flags in URL
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('verified') === 'true') {
+            setAuthStep('verification_success');
+        } else if (params.get('reset') === 'true') {
+            // Existing reset logic if needed, or just let them login
+            // For now, verification success is the priority
+        }
 
         return () => clearInterval(timer);
     }, []);
@@ -67,7 +77,8 @@ export function Auth() {
             try {
                 const { error } = await signIn(email, password);
                 if (error) throw error;
-                navigate('/');
+                // Preserve query params (e.g., checkout=success)
+                navigate('/' + window.location.search);
             } catch (err) {
                 setError(err.message);
             } finally {
@@ -82,16 +93,16 @@ export function Auth() {
 
             setLoading(true);
             try {
-                const { data, error } = await signUp(email, password);
+                const { data, error } = await signUp(email, password, {
+                    data: {
+                        display_name: `${firstName} ${lastName}`.trim()
+                    },
+                    emailRedirectTo: `${window.location.origin}/auth?verified=true`
+                });
                 if (error) throw error;
 
-                // Store user ID for plan selection
-                if (data?.user?.id) {
-                    setPendingUserId(data.user.id);
-                }
-
-                // Move to plan selection step
-                setAuthStep('plan_selection');
+                // Moved plan selection to post-verification (Dashboard)
+                setAuthStep('verification_pending');
             } catch (err) {
                 setError(err.message);
             } finally {
@@ -120,65 +131,10 @@ export function Auth() {
         }
     };
 
-    const handlePlanSelection = async () => {
-        if (!selectedPlan) {
-            setError('Please select a plan to continue.');
-            return;
-        }
-
-        setLoading(true);
-        setError('');
-
-        try {
-            // For free plan, create subscription directly
-            if (selectedPlan === 'preview') {
-                // Create subscription record
-                const { error: subError } = await supabase
-                    .from('subscriptions')
-                    .insert({
-                        user_id: pendingUserId,
-                        plan: 'preview',
-                        status: 'active',
-                        current_period_start: new Date().toISOString(),
-                        current_period_end: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
-                    });
-
-                if (subError) {
-                    // If subscription already exists, that's fine
-                    if (!subError.message.includes('duplicate')) {
-                        throw subError;
-                    }
-                }
-
-                setError('Check your email for the verification link. Once verified, you can sign in.');
-                setAuthStep('credentials');
-                setIsLogin(true);
-            } else {
-                // For paid plans, redirect to Stripe checkout
-                const { data, error: checkoutError } = await supabase.functions.invoke('create-checkout', {
-                    body: { plan: selectedPlan, userId: pendingUserId }
-                });
-
-                if (checkoutError) throw checkoutError;
-
-                if (data?.url) {
-                    window.location.href = data.url;
-                } else {
-                    throw new Error('Failed to create checkout session');
-                }
-            }
-        } catch (err) {
-            setError(err.message);
-        } finally {
-            setLoading(false);
-        }
-    };
-
     const toggleMode = () => {
         setIsLogin(!isLogin);
         setError('');
         setAuthStep('credentials');
-        setSelectedPlan(null);
         setAgreedToTerms(false);
     };
 
@@ -363,7 +319,7 @@ export function Auth() {
                                             className="auth-checkbox"
                                         />
                                         <label htmlFor="terms" className="auth-terms-label">
-                                            I agree to the <a href="#">Terms & Conditions</a> and <a href="#">Privacy Policy</a>
+                                            I agree to the <button type="button" onClick={() => setShowTermsModal(true)} className="auth-link-btn">Terms & Conditions</button> and <button type="button" onClick={() => setShowPrivacyModal(true)} className="auth-link-btn">Privacy Policy</button>
                                         </label>
                                     </div>
                                 )}
@@ -387,56 +343,189 @@ export function Auth() {
                         </>
                     )}
 
-                    {authStep === 'plan_selection' && (
-                        <>
-                            <h1 className="auth-title">Choose your plan</h1>
+                    {/* Terms Modal */}
+                    <Modal
+                        isOpen={showTermsModal}
+                        onClose={() => setShowTermsModal(false)}
+                        title="Terms & Conditions"
+                        footer={
+                            <button
+                                onClick={() => {
+                                    setAgreedToTerms(true);
+                                    setShowTermsModal(false);
+                                }}
+                                className="btn btn-primary"
+                            >
+                                I Agree
+                            </button>
+                        }
+                    >
+                        <div className="legal-content">
+                            <h3>1. Introduction</h3>
+                            <p>Welcome to Carbon, a service provided by Kilowatt Engineering and Design, Inc. By accessing or using our platform, you agree to be bound by these Terms & Conditions.</p>
+
+                            <h3>2. Service Description</h3>
+                            <p>Carbon is an AI-powered development platform that allows users to generate, edit, and deploy web applications. Features include code generation, project management, and hosting capabilities.</p>
+
+                            <h3>3. User Accounts</h3>
+                            <p>To use Carbon, you must create an account. You are responsible for maintaining the confidentiality of your account credentials and for all activities that occur under your account.</p>
+
+                            <h3>4. Intellectual Property</h3>
+                            <p><strong>Your Content:</strong> You retain ownership of the code and applications you generate using Carbon ("User Generative Content"). Kilowatt Engineering and Design, Inc. claims no ownership over your specific project outputs if you are a paid plan user.</p>
+                            <p><strong>Our Platform:</strong> Kilowatt Engineering and Design, Inc. retains all rights, title, and interest in and to the Carbon platform, including its underlying software, AI models, and interface.</p>
+
+                            <h3>5. Subscription Plans</h3>
+                            <p>Carbon offers Free (Preview), Basic, and Pro plans. Subscription fees are billed monthly. Paid plans unlock additional features such as higher generation limits, project downloads, and custom domain deployment.</p>
+
+                            <h3>6. Acceptable Use Policy</h3>
+                            <p>You agree not to use Carbon to generate or deploy applications that are illegal, harmful, or violate the rights of others. We reserve the right to suspend or terminate accounts that violate this policy.</p>
+
+                            <h3>7. Limitation of Liability</h3>
+                            <p>Carbon is provided "as is" without warranties of any kind. Kilowatt Engineering and Design, Inc. shall not be liable for any indirect, incidental, or consequential damages arising from your use of the service.</p>
+                        </div>
+                    </Modal>
+
+                    {/* Privacy Modal */}
+                    <Modal
+                        isOpen={showPrivacyModal}
+                        onClose={() => setShowPrivacyModal(false)}
+                        title="Privacy Policy"
+                    >
+                        <div className="legal-content">
+                            <h3>1. Information We Collect</h3>
+                            <p>Kilowatt Engineering and Design, Inc. collects information you provide directly to us, such as your name, email address, and payment information when you register for Carbon.</p>
+                            <p>We also collect usage data, including the prompts you enter and the code generated, to provide and improve our service.</p>
+
+                            <h3>2. How We Use Your Information</h3>
+                            <p>We use your information to:</p>
+                            <ul>
+                                <li>Provide, maintain, and improve the Carbon platform.</li>
+                                <li>Process your transactions and manage your subscription.</li>
+                                <li>Send you technical notices, updates, and support messages.</li>
+                                <li>Process AI generations via third-party LLM and SLM providers (data sent is limited to prompts and context).</li>
+                            </ul>
+
+                            <h3>3. Data Security</h3>
+                            <p>We implement reasonable security measures to protect your personal information. However, no method of transmission over the Internet is 100% secure.</p>
+
+                            <h3>4. Cookies</h3>
+                            <p>We use cookies to maintain your authenticated session and preference settings. By using Carbon, you consent to our use of cookies.</p>
+
+                            <h3>5. Contact Us</h3>
+                            <p>If you have questions about this Privacy Policy, please contact Kilowatt Engineering and Design, Inc at https://kwatt.dev.</p>
+                        </div>
+                    </Modal>
+
+
+
+                </div>
+            </div>
+
+            {authStep === 'verification_pending' && (
+                <div style={{
+                    position: 'fixed',
+                    inset: 0,
+                    zIndex: 50,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    background: 'var(--bg-secondary)'
+                }}>
+                    <div className="auth-form-container" style={{ maxWidth: '480px' }}>
+                        <div style={{ textAlign: 'center' }}>
+                            <div style={{
+                                width: '64px',
+                                height: '64px',
+                                background: 'rgba(119, 123, 214, 0.1)',
+                                borderRadius: '50%',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                margin: '0 auto 1.5rem auto'
+                            }}>
+                                <Mail size={32} color="var(--accent-primary)" />
+                            </div>
+                            <h1 className="auth-title">Verify your email</h1>
                             <p className="auth-subtitle">
-                                Select a plan to get started. You can upgrade anytime.
+                                We've sent a verification link to <strong>{email}</strong>.
+                                <br />
+                                Please check your inbox to continue.
                             </p>
 
-                            {/* Error Message */}
-                            {error && (
-                                <div className="auth-error">
-                                    <AlertCircle size={16} />
-                                    {error}
-                                </div>
-                            )}
-
-                            <PlanSelector
-                                selectedPlan={selectedPlan}
-                                onSelectPlan={setSelectedPlan}
-                                compact={true}
-                            />
-
-                            <button
-                                onClick={handlePlanSelection}
-                                className="btn btn-primary auth-submit-btn"
-                                disabled={loading || !selectedPlan}
-                                style={{ marginTop: '1.5rem' }}
-                            >
-                                {loading ? (
-                                    <Loader size={18} style={{ animation: 'spin 1s linear infinite' }} />
-                                ) : (
-                                    <>
-                                        {selectedPlan === 'preview' ? 'Get started free' : 'Continue to payment'}
-                                        <ArrowRight size={18} />
-                                    </>
-                                )}
-                            </button>
+                            <div style={{
+                                background: 'rgba(255, 171, 0, 0.1)', // Amber/Warning tint
+                                border: '1px solid rgba(255, 171, 0, 0.3)',
+                                padding: '1rem',
+                                borderRadius: '0.5rem',
+                                marginBottom: '2rem',
+                                fontSize: '0.875rem',
+                                color: 'var(--text-primary)'
+                            }}>
+                                <strong>Don't see it?</strong> Check your <span style={{ textDecoration: 'underline' }}>spam folder</span>.
+                            </div>
 
                             <button
                                 onClick={() => {
                                     setAuthStep('credentials');
+                                    setIsLogin(true);
+                                }}
+                                className="btn btn-primary btn-block"
+                                style={{
+                                    background: 'transparent',
+                                    border: '1px solid var(--border-primary)',
+                                    color: 'var(--text-primary)'
+                                }}
+                            >
+                                Back to Sign In
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {authStep === 'verification_success' && (
+                <div style={{
+                    position: 'fixed',
+                    inset: 0,
+                    zIndex: 50,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    background: 'var(--bg-secondary)'
+                }}>
+                    <div className="auth-form-container" style={{ maxWidth: '480px' }}>
+                        <div style={{ textAlign: 'center' }}>
+                            <div style={{
+                                width: '64px',
+                                height: '64px',
+                                background: 'rgba(16, 185, 129, 0.1)', // Green tint
+                                borderRadius: '50%',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                margin: '0 auto 1.5rem auto'
+                            }}>
+                                <CheckCircle size={32} color="#10B981" />
+                            </div>
+                            <h1 className="auth-title">Email Verified!</h1>
+                            <p className="auth-subtitle">
+                                Your email has been successfully verified. You can now sign in to start using Carbon.
+                            </p>
+
+                            <button
+                                onClick={() => {
+                                    setAuthStep('credentials');
+                                    setIsLogin(true);
                                     setError('');
                                 }}
-                                className="auth-back-link"
+                                className="btn btn-primary auth-submit-btn"
                             >
-                                Go back
+                                Sign in
                             </button>
-                        </>
-                    )}
+                        </div>
+                    </div>
                 </div>
-            </div>
+            )}
 
             {/* Styles */}
             <style>{`
@@ -787,7 +876,45 @@ export function Auth() {
                         grid-template-columns: 1fr;
                     }
                 }
-            `}</style>
-        </div>
+
+            .auth-link-btn {
+                background: none;
+                border: none;
+                color: var(--accent-primary);
+                text-decoration: underline;
+                cursor: pointer;
+                padding: 0;
+                font-family: inherit;
+                font-size: inherit;
+            }
+
+            .legal-content h3 {
+                font-size: 1.1rem;
+                font-weight: 600;
+                color: var(--text-primary);
+                margin-top: 1.5rem;
+                margin-bottom: 0.5rem;
+            }
+
+            .legal-content h3:first-child {
+                margin-top: 0;
+            }
+
+            .legal-content p {
+                margin-bottom: 1rem;
+                color: var(--text-secondary);
+            }
+
+            .legal-content ul {
+                margin-bottom: 1rem;
+                padding-left: 1.5rem;
+                color: var(--text-secondary);
+            }
+
+            .legal-content li {
+                margin-bottom: 0.25rem;
+            }
+        `}</style>
+        </div >
     );
 }

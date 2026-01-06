@@ -8,7 +8,9 @@ import { SandpackProvider, SandpackLayout, SandpackPreview } from "@codesandbox/
 import { scanForInjection, getWarningMessage } from '../lib/promptInjectionScanner';
 import { CollapsibleCodeBlock } from '../components/CollapsibleCodeBlock';
 import { useTokenUsage } from '../hooks/useTokenUsage';
+import { useSubscription } from '../hooks/useSubscription';
 import { DeploymentModal } from '../components/DeploymentModal';
+import { Modal } from '../components/Modal';
 
 // INJECTED SCRIPT FOR PREVIEW INTERACTIVITY
 const PREVIEW_TOOLS_CODE = `
@@ -179,6 +181,10 @@ export function Editor() {
     // Token usage tracking
     const { recordUsage } = useTokenUsage();
 
+    // Subscription check for feature gating
+    const { subscription } = useSubscription();
+    const canViewCodeBlocks = subscription?.plan !== 'preview';
+
     // Image support
     const [attachedImage, setAttachedImage] = useState(null);
     const [projectModel, setProjectModel] = useState('qwen.qwen3-next-80b-a3b');
@@ -211,6 +217,8 @@ export function Editor() {
 
     // [AGENT_CAPABILITIES] Intro Placeholder Rotation
     const [placeholderIndex, setPlaceholderIndex] = useState(0);
+
+    const [genericModal, setGenericModal] = useState({ isOpen: false, title: '', content: '' });
 
     useEffect(() => {
         if (hasStarted) return;
@@ -392,7 +400,11 @@ export default function App() {
         // Strategy: We want to revert TO the state at msgIndex.
         const targetMsg = messages[msgIndex];
         if (!targetMsg || !targetMsg.snapshot) {
-            alert("No snapshot available for this state.");
+            setGenericModal({
+                isOpen: true,
+                title: 'Snapshot Unavailable',
+                content: 'No snapshot available for this state. You cannot revert to this point.'
+            });
             return;
         }
 
@@ -1387,6 +1399,7 @@ export default function App() {
                                     isStreaming={isStreaming}
                                     isNewFile={false}
                                     type="UPDATE"
+                                    canExpand={canViewCodeBlocks}
                                 />
                             );
                         } else {
@@ -1399,6 +1412,7 @@ export default function App() {
                                     isStreaming={isStreaming}
                                     isNewFile={seg.isNew}
                                     type={seg.blockType}
+                                    canExpand={canViewCodeBlocks}
                                 />
                             );
                         }
@@ -2449,6 +2463,23 @@ root.render(
                             projectId={id}
                             files={files}
                         />
+
+                        {/* Generic Alert Replacement Modal */}
+                        <Modal
+                            isOpen={genericModal.isOpen}
+                            onClose={() => setGenericModal({ ...genericModal, isOpen: false })}
+                            title={genericModal.title}
+                            footer={
+                                <button
+                                    onClick={() => setGenericModal({ ...genericModal, isOpen: false })}
+                                    className="btn btn-primary"
+                                >
+                                    OK
+                                </button>
+                            }
+                        >
+                            <p>{genericModal.content}</p>
+                        </Modal>
                     </div>
                 )
             }

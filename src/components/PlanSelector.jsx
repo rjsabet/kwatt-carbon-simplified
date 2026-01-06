@@ -55,10 +55,14 @@ export function PlanSelector({
 
     return (
         <div style={{
-            display: 'grid',
-            gridTemplateColumns: compact ? '1fr' : `repeat(${plansToShow.length}, 1fr)`,
+            display: compact ? 'flex' : 'grid',
+            gridTemplateColumns: compact ? 'none' : `repeat(${plansToShow.length}, 1fr)`,
+            flexDirection: compact ? 'row' : 'none',
+            overflowX: compact ? 'auto' : 'visible',
+            paddingBottom: compact ? '1rem' : '0', // Space for scrollbar
             gap: '1rem',
-            width: '100%'
+            width: '100%',
+            scrollSnapType: compact ? 'x mandatory' : 'none'
         }}>
             {plansToShow.map((plan) => {
                 const isSelected = selectedPlan === plan.id;
@@ -76,7 +80,9 @@ export function PlanSelector({
                             cursor: isDisabled ? 'default' : 'pointer',
                             opacity: isDisabled && !isCurrent ? 0.5 : 1,
                             transition: 'all 0.2s',
-                            position: 'relative'
+                            position: 'relative',
+                            minWidth: compact ? '280px' : 'auto',
+                            scrollSnapAlign: compact ? 'start' : 'none'
                         }}
                     >
                         {/* Recommended Badge */}

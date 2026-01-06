@@ -24,12 +24,16 @@ function getStripeClient(): Stripe {
 
 function getWebhookSecret(): string {
     const useSandbox = Deno.env.get('USE_STRIPE_SANDBOX') === 'true';
+    console.log('[stripe-webhook] USE_STRIPE_SANDBOX:', Deno.env.get('USE_STRIPE_SANDBOX'), '-> useSandbox:', useSandbox);
+
     const secret = useSandbox
         ? Deno.env.get('STRIPE_WEBHOOK_SECRET_TEST')
         : Deno.env.get('STRIPE_WEBHOOK_SECRET');
 
+    console.log('[stripe-webhook] Using webhook secret:', useSandbox ? 'STRIPE_WEBHOOK_SECRET_TEST' : 'STRIPE_WEBHOOK_SECRET', '-> exists:', !!secret);
+
     if (!secret) {
-        throw new Error('Stripe webhook secret not configured');
+        throw new Error(`Stripe webhook secret not configured. Looking for: ${useSandbox ? 'STRIPE_WEBHOOK_SECRET_TEST' : 'STRIPE_WEBHOOK_SECRET'}`);
     }
 
     return secret;
@@ -59,12 +63,16 @@ Deno.serve(async (req) => {
         // Get raw body for signature verification
         const body = await req.text();
 
-        // Verify webhook signature
+        // Verify webhook signature (must use async version in Deno)
         let event: Stripe.Event;
         try {
-            event = stripe.webhooks.constructEvent(body, signature, webhookSecret);
+            event = await stripe.webhooks.constructEventAsync(body, signature, webhookSecret);
         } catch (err) {
+            const useSandbox = Deno.env.get('USE_STRIPE_SANDBOX') === 'true';
             console.error('Webhook signature verification failed:', err.message);
+            console.error('Debug info - USE_STRIPE_SANDBOX:', Deno.env.get('USE_STRIPE_SANDBOX'));
+            console.error('Debug info - Using secret from:', useSandbox ? 'STRIPE_WEBHOOK_SECRET_TEST' : 'STRIPE_WEBHOOK_SECRET');
+            console.error('Debug info - Secret starts with:', webhookSecret?.substring(0, 10) + '...');
             return new Response(`Webhook Error: ${err.message}`, { status: 400, headers: corsHeaders });
         }
 
@@ -88,6 +96,9 @@ Deno.serve(async (req) => {
                 const customerId = session.customer as string;
                 const subscriptionId = session.subscription as string;
 
+                const userEmail = session.metadata?.user_email;
+                const userName = session.metadata?.user_name;
+
                 if (!userId || !plan) {
                     console.error('Missing metadata in checkout session');
                     break;
@@ -104,6 +115,8 @@ Deno.serve(async (req) => {
                         status: 'active',
                         current_period_start: new Date().toISOString(),
                         current_period_end: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+                        user_email: userEmail,
+                        user_name: userName,
                     }, {
                         onConflict: 'user_id'
                     });

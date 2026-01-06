@@ -97,34 +97,37 @@ export function TokenUsageBar() {
                 }} />
             </div>
 
+            {/* Input/Output breakdown */}
+            <div style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                fontSize: '0.65rem',
+                color: 'var(--text-muted)',
+                marginTop: '0.35rem',
+                paddingTop: '0.35rem',
+                borderTop: '1px solid var(--border-primary)'
+            }}>
+                <div>
+                    <span style={{ color: 'var(--text-secondary)' }}>Input: </span>
+                    <span style={{ color: 'var(--text-primary)' }}>{formatTokens(usage.inputTokens || 0)}</span>
+                </div>
+                <div>
+                    <span style={{ color: 'var(--text-secondary)' }}>Output: </span>
+                    <span style={{ color: 'var(--text-primary)' }}>{formatTokens(usage.outputTokens || 0)}</span>
+                </div>
+            </div>
+
             {/* Remaining tokens */}
             <div style={{
                 fontSize: '0.65rem',
                 color: percentage >= 95 ? '#ef4444' : 'var(--text-muted)',
-                marginTop: '0.25rem'
+                marginTop: '0.35rem'
             }}>
                 {percentage >= 100 ? (
                     <span style={{ color: '#ef4444' }}>Limit reached</span>
                 ) : (
-                    <span>{formatTokens(remaining)} remaining</span>
+                    <span>{formatTokens(remaining)} remaining this month</span>
                 )}
-            </div>
-
-            {/* Plan badge */}
-            <div style={{
-                fontSize: '0.6rem',
-                color: 'var(--accent-primary)',
-                marginTop: '0.25rem',
-                textTransform: 'uppercase',
-                letterSpacing: '0.05em',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.5rem'
-            }}>
-                <span>{planDisplayInfo?.name || 'Preview'} Plan</span>
-                <span style={{ color: 'var(--text-muted)' }}>
-                    {planDisplayInfo?.tokenDescription || 'Smaller limits'}
-                </span>
             </div>
         </div>
     );

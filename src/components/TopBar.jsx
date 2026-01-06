@@ -3,11 +3,13 @@ import { Terminal, LogOut, User } from 'lucide-react';
 import { useAuth } from './AuthProvider';
 import { useNavigate } from 'react-router-dom';
 import { TokenUsageBar } from './TokenUsageBar';
+import { useSubscription } from '../hooks/useSubscription';
 
 export function TopBar() {
     const { session, signOut } = useAuth();
     const navigate = useNavigate();
     const [showDropdown, setShowDropdown] = useState(false);
+    const { planDisplayInfo } = useSubscription();
 
     const userInitial = session?.user?.email?.[0]?.toUpperCase() || 'U';
 
@@ -91,12 +93,31 @@ export function TopBar() {
                         }}>
                             <div style={{
                                 padding: '0.75rem',
-                                borderBottom: '1px solid var(--border-primary)',
-                                color: 'var(--text-secondary)',
-                                fontSize: '0.875rem',
-                                wordBreak: 'break-all'
+                                borderBottom: '1px solid var(--border-primary)'
                             }}>
-                                {session?.user?.email}
+                                <div style={{
+                                    color: 'var(--text-secondary)',
+                                    fontSize: '0.875rem',
+                                    wordBreak: 'break-all',
+                                    marginBottom: '0.25rem'
+                                }}>
+                                    {session?.user?.email}
+                                </div>
+                                {planDisplayInfo && (
+                                    <div style={{
+                                        display: 'inline-block',
+                                        fontSize: '0.65rem',
+                                        fontWeight: 600,
+                                        textTransform: 'uppercase',
+                                        letterSpacing: '0.05em',
+                                        padding: '0.2rem 0.5rem',
+                                        background: 'var(--accent-primary)',
+                                        color: 'var(--bg-primary)',
+                                        borderRadius: '2px'
+                                    }}>
+                                        {planDisplayInfo.name} Plan
+                                    </div>
+                                )}
                             </div>
 
                             <TokenUsageBar />
