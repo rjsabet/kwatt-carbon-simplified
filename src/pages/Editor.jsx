@@ -15,6 +15,7 @@ import { Modal } from '../components/Modal';
 import { FloatingChatButton } from '../components/FloatingChatButton';
 import { ChatOverlay } from '../components/ChatOverlay';
 import { SupabaseConnectionButton } from '../components/SupabaseConnectionButton';
+import { DatabaseConnectionModal } from '../components/DatabaseConnectionModal';
 
 // INJECTED SCRIPT FOR PREVIEW INTERACTIVITY
 const PREVIEW_TOOLS_CODE = `
@@ -56,12 +57,36 @@ const PREVIEW_TOOLS_CODE = `
             window.parent.postMessage(cleanData, '*');
         } catch (e) {
             // If JSON serialization fails, send a simplified version
-            console.warn('[PreviewTools] Failed to serialize message, sending simplified version');
             window.parent.postMessage({
                 type: data.type || 'UNKNOWN',
                 message: safeStringify(data.message || data)
             }, '*');
         }
+    }
+
+    // List of error patterns to ignore (common benign errors)
+    const ignoredErrors = [
+        'ResizeObserver loop',
+        'Script error',
+        'Loading chunk',
+        'dynamically imported module',
+        'Failed to fetch',
+        'Permission policy',
+        'Fullscreen',
+        'allow-presentation',
+        'allowfullscreen',
+        'sandpack.codesandbox.io',
+        'ChunkLoadError',
+        'Network Error',
+        'CORS',
+        'blocked by CORS',
+        'crossorigin',
+        'third-party cookie'
+    ];
+
+    function shouldIgnoreError(message) {
+        if (!message) return false;
+        return ignoredErrors.some(pattern => message.includes(pattern));
     }
 
     // [AGENT_CAPABILITIES] Error Capturing
@@ -70,6 +95,8 @@ const PREVIEW_TOOLS_CODE = `
         originalError.apply(console, args);
         // Safely convert all args to strings to avoid DataCloneError
         const message = args.map(a => safeStringify(a)).join(' ');
+        // Filter out common benign errors
+        if (shouldIgnoreError(message)) return;
         safePostMessage({
             type: 'PREVIEW_ERROR',
             message: message
@@ -77,17 +104,23 @@ const PREVIEW_TOOLS_CODE = `
     };
 
     window.onerror = function(msg, url, line, col, error) {
+        const message = safeStringify(msg);
+        // Filter out common benign errors
+        if (shouldIgnoreError(message)) return;
         safePostMessage({
             type: 'PREVIEW_ERROR',
-            message: safeStringify(msg)
+            message: message
         });
     };
 
     // Also catch unhandled promise rejections
     window.onunhandledrejection = function(event) {
+        const message = 'Unhandled Promise: ' + safeStringify(event.reason);
+        // Filter out common benign errors
+        if (shouldIgnoreError(message)) return;
         safePostMessage({
             type: 'PREVIEW_ERROR',
-            message: 'Unhandled Promise: ' + safeStringify(event.reason)
+            message: message
         });
     };
 
@@ -158,6 +191,7 @@ export function Editor() {
     const [status, setStatus] = useState('READY'); // READY, DEPLOYING, LIVE
     const [deployUrl, setDeployUrl] = useState('');
     const [isDeployModalOpen, setIsDeployModalOpen] = useState(false);
+    const [isDatabaseModalOpen, setIsDatabaseModalOpen] = useState(false);
     const [previewMode, setPreviewMode] = useState('desktop'); // desktop, tablet, mobile
     const [tabletLandscape, setTabletLandscape] = useState(false); // tablet orientation
     const [viewportOverlay, setViewportOverlay] = useState({ show: false, text: '' });
@@ -225,6 +259,7 @@ export function Editor() {
     const [placeholderIndex, setPlaceholderIndex] = useState(0);
 
     const [genericModal, setGenericModal] = useState({ isOpen: false, title: '', content: '' });
+    const [rollbackConfirm, setRollbackConfirm] = useState({ isOpen: false, msgIndex: null, targetMsg: null });
 
     // Responsive State for Mobile/Tablet
     const { deviceType, isMobile, isTablet, isDesktop, isMobileOrTablet } = useResponsive();
@@ -327,7 +362,12 @@ export function Editor() {
                     .order('created_at', { ascending: true });
 
                 if (msgData && msgData.length > 0) {
-                    setMessages(msgData.map(m => ({ role: m.role, content: m.content })));
+                    setMessages(msgData.map(m => ({
+                        role: m.role,
+                        content: m.content,
+                        snapshot: m.snapshot, // Include snapshot for rollback functionality
+                        created_at: m.created_at
+                    })));
                 }
 
                 setFiles(Object.values(latestFiles));
@@ -464,9 +504,7 @@ export default function App() {
     };
 
     const handleUndo = async (msgIndex) => {
-        // Find the snapshot associated with this message (or the one before it)
-        // We stored snapshot in the User message preceding the Assistant response?
-        // Strategy: We want to revert TO the state at msgIndex.
+        // Find the snapshot associated with this message
         const targetMsg = messages[msgIndex];
         if (!targetMsg || !targetMsg.snapshot) {
             setGenericModal({
@@ -477,14 +515,41 @@ export default function App() {
             return;
         }
 
-        if (window.confirm("Revert project to this state?")) {
-            setFiles(targetMsg.snapshot);
-            // Optionally truncate messages?
-            setMessages(prev => prev.slice(0, msgIndex + 1));
+        // Show confirmation modal instead of window.confirm
+        setRollbackConfirm({ isOpen: true, msgIndex, targetMsg });
+    };
 
-            // Save to DB
-            saveFilesToDB(targetMsg.snapshot);
+    const confirmRollback = async () => {
+        const { msgIndex, targetMsg } = rollbackConfirm;
+        if (!targetMsg || !targetMsg.snapshot) {
+            setRollbackConfirm({ isOpen: false, msgIndex: null, targetMsg: null });
+            return;
         }
+
+        // Restore files to snapshot state
+        setFiles(targetMsg.snapshot);
+
+        // Truncate messages in state
+        setMessages(prev => prev.slice(0, msgIndex + 1));
+
+        // Delete messages from database that come after this point
+        if (targetMsg.created_at) {
+            try {
+                await supabase
+                    .from('messages')
+                    .delete()
+                    .eq('project_id', id)
+                    .gt('created_at', targetMsg.created_at);
+            } catch (err) {
+                console.error('Failed to delete messages:', err);
+            }
+        }
+
+        // Save restored files to DB
+        saveFilesToDB(targetMsg.snapshot);
+
+        // Close modal
+        setRollbackConfirm({ isOpen: false, msgIndex: null, targetMsg: null });
     };
 
     // Helper for Auto-Loop
@@ -495,7 +560,6 @@ export default function App() {
     const handleSend = async (overrideInput = null, options = {}) => {
         // CRITICAL: Block sending while already streaming (prevents runaway loops)
         if (isStreaming) {
-            console.log("[Agent] Blocked send attempt while streaming");
             return;
         }
 
@@ -615,7 +679,8 @@ export default function App() {
                 await supabase.from('messages').insert({
                     project_id: id,
                     role: 'user',
-                    content: textToSend
+                    content: textToSend,
+                    snapshot: JSON.parse(JSON.stringify(files)) // Save snapshot for rollback
                 });
             }
 
@@ -650,29 +715,18 @@ export default function App() {
             let jsonString = JSON.stringify(payload);
             let sizeBytes = new TextEncoder().encode(jsonString).length;
 
-            console.log(`[Agent] Initial Payload Size: ${(sizeBytes / 1024 / 1024).toFixed(2)} MB`);
-
             if (sizeBytes > MAX_PAYLOAD_SIZE) {
-                console.warn("[Agent] Payload exceeds limit. Truncating files...");
                 // Sort by size (largest first) and remove until we fit
-                // OR better: keep recent/relevant files? 
-                // Simple strategy: Remove largest files first until we fit.
-
-                // We restart with empty files and add back smallest first? 
-                // Or remove largest.
-                // Let's remove largest.
                 payloadFiles.sort((a, b) => b.content.length - a.content.length);
 
                 while (sizeBytes > MAX_PAYLOAD_SIZE && payloadFiles.length > 0) {
-                    const removed = payloadFiles.shift(); // Remove largest
-                    console.log(`[Agent] Dropped file from context: ${removed.path} (${(removed.content.length / 1024).toFixed(2)} KB)`);
+                    payloadFiles.shift(); // Remove largest
 
                     // Re-calculate
                     payload.files = payloadFiles;
                     jsonString = JSON.stringify(payload);
                     sizeBytes = new TextEncoder().encode(jsonString).length;
                 }
-                console.log(`[Agent] Final Payload Size: ${(sizeBytes / 1024 / 1024).toFixed(2)} MB`);
             }
 
             const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/chat`, {
@@ -890,17 +944,14 @@ export default function App() {
             // [AGENT_CAPABILITIES] Handle Preview Errors
             if (data && data.type === 'PREVIEW_ERROR') {
                 const errorMessage = data.message || '';
-                console.warn("[Agent Monitor] Captured Preview Error:", errorMessage);
 
                 // CRITICAL: Check if user has stopped auto-fix permanently
                 if (autoFixStoppedRef.current) {
-                    console.log("[Agent Monitor] Auto-fix disabled by user (stopped), ignoring error");
                     return;
                 }
 
                 // CRITICAL: Do NOT trigger auto-fix while already streaming
                 if (isStreaming) {
-                    console.log("[Agent Monitor] Ignoring error during active streaming");
                     return;
                 }
 
@@ -909,7 +960,6 @@ export default function App() {
 
                 // DEDUPLICATION: Don't trigger for the same error twice
                 if (lastErrorRef.current === errorMessage) {
-                    console.log("[Agent Monitor] Ignoring duplicate error");
                     return;
                 }
 
@@ -927,13 +977,11 @@ export default function App() {
                     'sandpack.codesandbox.io'
                 ];
                 if (ignoredErrors.some(e => errorMessage.includes(e))) {
-                    console.log("[Agent Monitor] Ignoring non-critical error");
                     return;
                 }
 
                 setAutoLoopCount(prev => {
                     if (prev < MAX_AUTO_LOOPS) {
-                        console.log(`[Agent Monitor] Triggering Auto-Fix (Attempt ${prev + 1}/${MAX_AUTO_LOOPS})`);
                         lastErrorRef.current = errorMessage; // Track this error
 
                         // Schedule the fix with delay to avoid transient errors
@@ -942,13 +990,11 @@ export default function App() {
 
                             // CRITICAL: Re-check if user stopped auto-fix during the timeout
                             if (autoFixStoppedRef.current) {
-                                console.log("[Agent Monitor] Auto-fix was disabled during timeout, skipping");
                                 return;
                             }
 
                             // Double-check we're not streaming when timeout fires
                             if (abortControllerRef.current) {
-                                console.log("[Agent Monitor] Skipping auto-fix, streaming in progress");
                                 return;
                             }
 
@@ -959,7 +1005,6 @@ export default function App() {
 
                         return prev + 1;
                     } else {
-                        console.warn("[Agent Monitor] Auto-Fix limit reached.");
                         setMessages(prev => [...prev, {
                             role: 'system',
                             content: `Auto-fix limit reached. Please fix manually: ${errorMessage}`
@@ -985,6 +1030,52 @@ export default function App() {
         return () => window.removeEventListener('click', handleClick);
     }, []);
 
+    // Compress image to target file size (default 500KB)
+    const compressImage = (file, maxSizeKB = 500) => {
+        return new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => {
+                    const canvas = document.createElement('canvas');
+                    let { width, height } = img;
+
+                    // Calculate max dimensions based on file size estimate
+                    const maxDimension = 1920;
+                    if (width > maxDimension || height > maxDimension) {
+                        if (width > height) {
+                            height = (height / width) * maxDimension;
+                            width = maxDimension;
+                        } else {
+                            width = (width / height) * maxDimension;
+                            height = maxDimension;
+                        }
+                    }
+
+                    canvas.width = width;
+                    canvas.height = height;
+
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(img, 0, 0, width, height);
+
+                    // Start with high quality and reduce if needed
+                    let quality = 0.9;
+                    let result = canvas.toDataURL('image/jpeg', quality);
+
+                    // Reduce quality until under target size
+                    while (result.length > maxSizeKB * 1024 * 1.37 && quality > 0.1) {
+                        quality -= 0.1;
+                        result = canvas.toDataURL('image/jpeg', quality);
+                    }
+
+                    resolve(result);
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+    };
+
     const handleTargetElement = () => {
         if (!contextMenu?.target) return;
         const { tagName, html, componentName } = contextMenu.target;
@@ -1007,33 +1098,36 @@ export default function App() {
         // For now contextMenu.target has the info.
     };
 
-    const handleImageUpload = (e) => {
+    const handleImageUpload = async (e) => {
         const file = e.target.files?.[0];
         if (!file || !contextMenu?.target) return;
 
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-            const base64 = ev.target.result;
-            const fileName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-            const assetPath = `/public/${fileName}`;
+        // Validate file type
+        const validTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
+        if (!validTypes.includes(file.type)) {
+            setGenericModal({
+                isOpen: true,
+                title: 'Invalid File Type',
+                content: 'Please upload a PNG, JPEG, JPG, or WebP image.'
+            });
+            return;
+        }
 
-            // 1. Add file to project
-            updateFile(assetPath, base64); // Logic to handle binary might be needed? Sandpack supports data urls?
-            // Actually, for images in Sandpack, we usually just put the DataURL if it's small, 
-            // OR we define it as a file. If we define as file, we need to make sure the loader handles it.
-            // But Sandpack standard setup might not handle binary files easily without specific config.
-            // Safest for MVP: Use Base64 Data URI directly in the src attribute.
+        // Compress image to max 500KB
+        const compressedBase64 = await compressImage(file, 500);
+        const fileName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
+        const assetPath = `/public/${fileName}`;
 
-            // Wait, storing big base64 in JSX is bad.
-            // Better: Store in 'assets' and use import?
-            // Sandpack isn't a real file system.
-            // Let's try to overwrite the src attribute in the code.
+        // Store compressed image in project files
+        updateFile(assetPath, compressedBase64);
 
-            replaceAttributeInCode(contextMenu.target.src, base64);
+        // Replace the src attribute in the code
+        replaceAttributeInCode(contextMenu.target.src, compressedBase64);
 
-            setContextMenu(null);
-        };
-        reader.readAsDataURL(file);
+        setContextMenu(null);
+
+        // Reset file input
+        if (e.target) e.target.value = '';
     };
 
     const handleReplaceVideoClick = () => {
@@ -1259,6 +1353,18 @@ export default function App() {
                 , { onConflict: 'project_id, path, version' });
 
             if (error) console.error('Auto-save error:', error);
+
+            // Mark project as having pending changes if it's live
+            if (project?.deployment_status === 'live' && !project?.has_pending_changes) {
+                const { error: updateError } = await supabase
+                    .from('projects')
+                    .update({ has_pending_changes: true })
+                    .eq('id', id);
+
+                if (!updateError) {
+                    setProject(prev => ({ ...prev, has_pending_changes: true }));
+                }
+            }
         } catch (e) { console.error(e); }
     };
 
@@ -2279,8 +2385,8 @@ export default function App() {
                                 <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Status: <span style={{ color: status === 'LIVE' ? 'var(--accent-primary)' : 'var(--text-primary)' }}>{status}</span></span>
                                 <SupabaseConnectionButton
                                     isConnected={!!project?.supabase_project_url}
-                                    disabled={true}
                                     isPro={subscription?.plan === 'pro'}
+                                    onConnect={() => setIsDatabaseModalOpen(true)}
                                 />
                                 <button
                                     className="btn btn-primary"
@@ -2396,7 +2502,7 @@ export default function App() {
                                 type="file"
                                 ref={hiddenFileInputRef}
                                 style={{ display: 'none' }}
-                                accept="image/*"
+                                accept="image/png,image/jpeg,image/jpg,image/webp"
                                 onChange={handleImageUpload}
                             />
 
@@ -2549,6 +2655,24 @@ root.render(
                                 projectUrl: project.supabase_project_url,
                                 anonKey: project.supabase_anon_key
                             } : null}
+                            project={project}
+                            onProjectUpdate={(updates) => setProject(prev => ({ ...prev, ...updates }))}
+                        />
+
+                        {/* Database Connection Modal */}
+                        <DatabaseConnectionModal
+                            isOpen={isDatabaseModalOpen}
+                            onClose={() => setIsDatabaseModalOpen(false)}
+                            projectId={id}
+                            onConnectionSuccess={(data) => {
+                                setProject(prev => ({
+                                    ...prev,
+                                    supabase_project_url: data.projectUrl,
+                                    supabase_anon_key: data.anonKey,
+                                    supabase_connected_at: new Date().toISOString()
+                                }));
+                                setIsDatabaseModalOpen(false);
+                            }}
                         />
 
                         {/* Generic Alert Replacement Modal */}
@@ -2566,6 +2690,51 @@ root.render(
                             }
                         >
                             <p>{genericModal.content}</p>
+                        </Modal>
+
+                        {/* Rollback Confirmation Modal */}
+                        <Modal
+                            isOpen={rollbackConfirm.isOpen}
+                            onClose={() => setRollbackConfirm({ isOpen: false, msgIndex: null, targetMsg: null })}
+                            title="Confirm Rollback"
+                            footer={
+                                <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
+                                    <button
+                                        onClick={() => setRollbackConfirm({ isOpen: false, msgIndex: null, targetMsg: null })}
+                                        style={{
+                                            padding: '0.5rem 1rem',
+                                            background: 'transparent',
+                                            border: '1px solid var(--border-primary)',
+                                            color: 'var(--text-secondary)',
+                                            borderRadius: '4px',
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        onClick={confirmRollback}
+                                        style={{
+                                            padding: '0.5rem 1rem',
+                                            background: '#ef4444',
+                                            border: 'none',
+                                            color: 'white',
+                                            borderRadius: '4px',
+                                            cursor: 'pointer',
+                                            fontWeight: 500
+                                        }}
+                                    >
+                                        Confirm Rollback
+                                    </button>
+                                </div>
+                            }
+                        >
+                            <p style={{ marginBottom: '0.75rem' }}>
+                                This will revert the project to this state and delete all messages after this point.
+                            </p>
+                            <p style={{ color: '#ef4444', fontSize: '0.875rem' }}>
+                                This action is irreversible. Tokens used will not be refunded.
+                            </p>
                         </Modal>
                     </div>
                 )

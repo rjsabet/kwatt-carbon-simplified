@@ -44,7 +44,6 @@ export function Dashboard() {
                 let attempts = 0;
                 pollInterval = setInterval(async () => {
                     attempts++;
-                    console.log('Polling for subscription...', attempts);
                     await refreshSubscription();
 
                     // We can't easily check the result of refreshSubscription here since it updates state
@@ -283,10 +282,24 @@ export function Dashboard() {
                                         textTransform: 'uppercase',
                                         padding: '0.25rem 0.5rem',
                                         border: '1px solid var(--border-primary)',
-                                        color: project.status === 'live' ? 'var(--accent-primary)' : 'var(--text-muted)',
-                                        marginRight: '0.5rem'
+                                        color: (project.deployment_status === 'live' && project.has_pending_changes)
+                                            ? '#93c5fd'
+                                            : project.deployment_status === 'live'
+                                                ? 'var(--accent-primary)'
+                                                : 'var(--text-muted)',
+                                        marginRight: '0.5rem',
+                                        ...((project.deployment_status === 'live' && project.has_pending_changes) ? {
+                                            background: 'linear-gradient(90deg, var(--bg-tertiary) 0%, rgba(59, 130, 246, 0.3) 50%, var(--bg-tertiary) 100%)',
+                                            backgroundSize: '200% 100%',
+                                            animation: 'shimmer 2s infinite',
+                                            borderColor: 'rgba(59, 130, 246, 0.3)'
+                                        } : {})
                                     }}>
-                                        {project.status}
+                                        {(project.deployment_status === 'live' && project.has_pending_changes)
+                                            ? 'Deploy Changes'
+                                            : project.deployment_status === 'live'
+                                                ? 'Live'
+                                                : project.status}
                                     </span>
 
                                     {/* Rename Button */}
@@ -659,6 +672,14 @@ export function Dashboard() {
                     </p>
                 </div>
             </Modal>
+
+            {/* Shimmer animation for pending changes status */}
+            <style>{`
+                @keyframes shimmer {
+                    0% { background-position: -200% 0; }
+                    100% { background-position: 200% 0; }
+                }
+            `}</style>
         </div>
 
     );

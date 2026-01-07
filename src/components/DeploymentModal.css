@@ -380,3 +380,226 @@
     background-color: var(--accent-primary);
     transition: width 0.3s ease;
 }
+
+/* ========== NEW STYLES: Shimmer Animation ========== */
+@keyframes shimmer {
+    0% {
+        background-position: -200% 0;
+    }
+    100% {
+        background-position: 200% 0;
+    }
+}
+
+.shimmer {
+    background: linear-gradient(
+        90deg,
+        var(--bg-tertiary) 0%,
+        rgba(59, 130, 246, 0.3) 50%,
+        var(--bg-tertiary) 100%
+    );
+    background-size: 200% 100%;
+    animation: shimmer 2s infinite;
+}
+
+/* ========== Packaging Step Styles ========== */
+.deploy-packaging-container {
+    padding: 2rem 1rem;
+}
+
+.deploy-packaging-progress {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
+}
+
+.deploy-packaging-icon {
+    width: 5rem;
+    height: 5rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: rgba(59, 130, 246, 0.1);
+    margin-bottom: 0.5rem;
+}
+
+.deploy-packaging-stages {
+    display: flex;
+    justify-content: center;
+    gap: 2rem;
+    width: 100%;
+    max-width: 300px;
+    margin-top: 1rem;
+}
+
+.deploy-packaging-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    opacity: 0.4;
+    transition: opacity 0.3s;
+}
+
+.deploy-packaging-stage.active,
+.deploy-packaging-stage.completed {
+    opacity: 1;
+}
+
+.deploy-stage-dot {
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: 50%;
+    background-color: var(--bg-tertiary);
+    border: 2px solid var(--border-primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.625rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    transition: all 0.3s;
+}
+
+.deploy-packaging-stage.active .deploy-stage-dot {
+    border-color: #3b82f6;
+    color: #3b82f6;
+}
+
+.deploy-packaging-stage.completed .deploy-stage-dot {
+    background-color: #22c55e;
+    border-color: #22c55e;
+    color: white;
+}
+
+.deploy-packaging-stage span {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    font-weight: 500;
+}
+
+.deploy-packaging-stage.active span,
+.deploy-packaging-stage.completed span {
+    color: var(--text-primary);
+}
+
+/* ========== Stats View Styles ========== */
+.deploy-stats-view {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.deploy-stats-container {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.deploy-stat-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0.875rem 1rem;
+    background: var(--bg-tertiary);
+    border-radius: var(--radius-md, 4px);
+    border: 1px solid var(--border-primary);
+}
+
+.deploy-stat-label {
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+    font-weight: 500;
+}
+
+.deploy-stat-value {
+    color: var(--text-primary);
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+/* ========== Changes Banner (Shimmer) ========== */
+.deploy-changes-banner {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 1rem;
+    border: 1px solid rgba(59, 130, 246, 0.3);
+    border-radius: var(--radius-md, 4px);
+    color: #93c5fd;
+    margin-bottom: 1rem;
+}
+
+/* ========== Danger Button for Undeploy ========== */
+.deploy-btn-danger {
+    width: 100%;
+    background-color: rgba(239, 68, 68, 0.1);
+    color: #ef4444;
+    border: 1px solid rgba(239, 68, 68, 0.3);
+    font-weight: 500;
+    padding: 0.75rem;
+    border-radius: var(--radius-md, 4px);
+    cursor: pointer;
+    transition: all 0.2s;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+}
+
+.deploy-btn-danger:hover {
+    background-color: rgba(239, 68, 68, 0.2);
+    border-color: rgba(239, 68, 68, 0.5);
+}
+
+.deploy-btn-danger:disabled {
+    opacity: 0.7;
+    cursor: not-allowed;
+}
+
+/* ========== Confirmation Dialog ========== */
+.deploy-confirm-overlay {
+    position: fixed;
+    inset: 0;
+    background-color: rgba(0, 0, 0, 0.6);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1001;
+}
+
+.deploy-confirm-dialog {
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-radius: var(--radius-lg, 8px);
+    padding: 1.5rem;
+    max-width: 24rem;
+    width: 90%;
+    text-align: center;
+}
+
+.deploy-confirm-dialog h4 {
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    margin-bottom: 0.5rem;
+}
+
+.deploy-confirm-dialog p {
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+    margin-bottom: 1.5rem;
+}
+
+.deploy-confirm-actions {
+    display: flex;
+    gap: 0.75rem;
+}
+
+.deploy-confirm-actions button {
+    flex: 1;
+}

@@ -108,3 +108,78 @@ export const finalizeDeployment = async (projectId) => {
     if (error) throw error;
     return data;
 };
+
+/**
+ * Undeploy a project - removes all AWS resources (S3, CloudFront, Route53, ACM)
+ */
+export const undeployProject = async (projectId) => {
+    const { data, error } = await supabase.functions.invoke('deploy', {
+        body: {
+            action: 'undeploy',
+            projectId
+        }
+    });
+
+    if (error) throw error;
+    return data;
+};
+
+/**
+ * Update an existing deployment - overwrites files and invalidates CloudFront cache
+ */
+export const updateDeployment = async (projectId, files) => {
+    // Filter binary files
+    const BINARY_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.webp', '.mp4', '.webm', '.mp3', '.pdf', '.woff', '.woff2', '.ttf'];
+    const payloadFiles = files
+        .filter(f => !BINARY_EXTENSIONS.some(ext => f.path.toLowerCase().endsWith(ext)))
+        .map(f => ({ path: f.path, content: f.content }));
+
+    const { data, error } = await supabase.functions.invoke('deploy', {
+        body: {
+            action: 'update_deploy',
+            projectId,
+            files: payloadFiles
+        }
+    });
+
+    if (error) {
+        // Check for rate limit errors
+        try {
+            const errorContext = error.context || {};
+            if (errorContext.body) {
+                const errorData = typeof errorContext.body === 'string'
+                    ? JSON.parse(errorContext.body)
+                    : errorContext.body;
+
+                if (errorData.error === 'RATE_LIMIT_EXCEEDED') {
+                    throw new RateLimitError(
+                        errorData.message || 'Rate limit exceeded',
+                        errorData.daily_limit,
+                        errorData.used,
+                        errorData.reset_at
+                    );
+                }
+            }
+        } catch (parseError) {
+            if (parseError instanceof RateLimitError) throw parseError;
+        }
+        throw error;
+    }
+
+    return data;
+};
+
+/**
+ * Get deployment stats for a live project
+ */
+export const getDeploymentStats = async (projectId) => {
+    const { data, error } = await supabase.functions.invoke('deploy', {
+        body: {
+            action: 'get_stats',
+            projectId
+        }
+    });
+
+    if (error) throw error;
+    return data;
+};

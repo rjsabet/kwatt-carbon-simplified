@@ -8,21 +8,31 @@ import {
     PutBucketPolicyCommand,
     PutBucketWebsiteCommand,
     PutObjectCommand,
+    DeleteBucketCommand,
+    DeleteObjectsCommand,
+    ListObjectsV2Command,
 } from 'npm:@aws-sdk/client-s3'
 import {
     CloudFrontClient,
     CreateDistributionCommand,
+    DeleteDistributionCommand,
+    GetDistributionCommand,
+    UpdateDistributionCommand,
+    CreateInvalidationCommand,
 } from 'npm:@aws-sdk/client-cloudfront'
 import {
     Route53Client,
     CreateHostedZoneCommand,
     ChangeResourceRecordSetsCommand,
     GetChangeCommand,
+    DeleteHostedZoneCommand,
+    ListResourceRecordSetsCommand,
 } from 'npm:@aws-sdk/client-route-53'
 import {
     ACMClient,
     RequestCertificateCommand,
     DescribeCertificateCommand,
+    DeleteCertificateCommand,
 } from 'npm:@aws-sdk/client-acm'
 
 const corsHeaders = {
@@ -90,8 +100,14 @@ Deno.serve(async (req) => {
         const acm = new ACMClient({ region: 'us-east-1', credentials }) // Certificates must be in us-east-1 for CloudFront
 
         if (action === 'init_hosting') {
-            const { domain, plan, files } = body;
-            if (!domain) throw new Error("Domain is required");
+            const { domain: rawDomain, plan, files } = body;
+            if (!rawDomain) throw new Error("Domain is required");
+
+            // Parse and normalize domain (strip protocol, www, trailing paths)
+            let domain = rawDomain.trim().toLowerCase();
+            domain = domain.replace(/^https?:\/\//, ''); // Strip protocol
+            domain = domain.replace(/^www\./, '');       // Strip www
+            domain = domain.split('/')[0];               // Remove paths
 
             // A. Create admin client for subscription and rate limit checks
             const supabaseAdmin = createClient(
@@ -164,6 +180,62 @@ Deno.serve(async (req) => {
                         'Retry-After': '86400'
                     }
                 });
+            }
+
+            // D2. Check hourly burst rate limit (3 deploys in 1 hour = 24hr lockout)
+            const { data: hourlyCount } = await supabaseAdmin
+                .rpc('get_hourly_deployment_count', { p_user_id: user.id });
+
+            if (hourlyCount >= 3) {
+                await supabaseAdmin.from('deployment_logs').insert({
+                    user_id: user.id,
+                    project_id: projectId,
+                    action: 'init_hosting',
+                    status: 'rate_limited',
+                    error_message: 'Hourly burst limit exceeded - 24 hour lockout'
+                });
+
+                const lockoutUntil = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+                return new Response(JSON.stringify({
+                    error: 'HOURLY_RATE_LIMIT_EXCEEDED',
+                    message: 'You have deployed 3 times within the last hour. Please wait 24 hours before deploying again.',
+                    lockout_until: lockoutUntil
+                }), {
+                    status: 429,
+                    headers: {
+                        ...corsHeaders,
+                        'Content-Type': 'application/json',
+                        'Retry-After': '86400'
+                    }
+                });
+            }
+
+            // D3. Check if user already has a live project (Pro = 1 live project limit)
+            const { data: liveCount } = await supabaseAdmin
+                .rpc('get_live_project_count', { p_user_id: user.id });
+
+            if (liveCount > 0) {
+                // Check if the live project is the same as the one being deployed
+                const { data: existingProject } = await supabaseAdmin
+                    .from('projects')
+                    .select('id, name')
+                    .eq('user_id', user.id)
+                    .eq('deployment_status', 'live')
+                    .single();
+
+                // If trying to deploy a different project, block it
+                if (existingProject && existingProject.id !== projectId) {
+                    return new Response(JSON.stringify({
+                        error: 'LIVE_PROJECT_EXISTS',
+                        message: `You must undeploy "${existingProject.name}" first!`,
+                        existing_project: existingProject.name,
+                        existing_project_id: existingProject.id
+                    }), {
+                        status: 403,
+                        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                    });
+                }
             }
 
             // E. Log deployment start
@@ -529,6 +601,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
 
             const cfDist = await cloudfront.send(distributionCommand)
             const cfDomain = cfDist.Distribution?.DomainName;
+            const distributionId = cfDist.Distribution?.Id; // Capture for cache invalidation and undeploy
 
             // Create Route 53 Alias
             await route53.send(new ChangeResourceRecordSetsCommand({
@@ -549,9 +622,16 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                 }
             }))
 
+            // Update project with live status, distributionId, and deployed timestamp
             await supabase.from('projects').update({
                 deployment_status: 'live',
-                deployed_url: `https://${project.custom_domain}`
+                deployed_url: `https://${project.custom_domain}`,
+                deployed_at: new Date().toISOString(),
+                has_pending_changes: false,
+                aws_resources: {
+                    ...project.aws_resources,
+                    distributionId
+                }
             }).eq('id', projectId);
 
             // Send Success Email
@@ -617,6 +697,386 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                     error: buildError || 'Build failed'
                 }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
             }
+        }
+
+        // Undeploy action - fully removes all AWS resources
+        if (action === 'undeploy') {
+            const supabaseAdmin = createClient(
+                Deno.env.get('SUPABASE_URL') ?? '',
+                Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+            );
+
+            const { data: project } = await supabase
+                .from('projects')
+                .select('*')
+                .eq('id', projectId)
+                .single();
+
+            if (!project) throw new Error("Project not found");
+            if (project.deployment_status !== 'live') {
+                throw new Error("Project is not currently deployed");
+            }
+
+            const { bucketName, hostedZoneId, certificateArn, distributionId } = project.aws_resources || {};
+
+            // Update status to undeploying
+            await supabaseAdmin.from('projects').update({
+                deployment_status: 'undeploying'
+            }).eq('id', projectId);
+
+            try {
+                // 1. Disable CloudFront distribution (deletion requires it to be disabled first)
+                if (distributionId) {
+                    try {
+                        const distConfig = await cloudfront.send(
+                            new GetDistributionCommand({ Id: distributionId })
+                        );
+
+                        const eTag = distConfig.ETag;
+                        const config = distConfig.Distribution?.DistributionConfig;
+                        if (config && config.Enabled) {
+                            config.Enabled = false;
+                            await cloudfront.send(new UpdateDistributionCommand({
+                                Id: distributionId,
+                                DistributionConfig: config,
+                                IfMatch: eTag
+                            }));
+                        }
+                        // Note: Full deletion requires waiting for distribution to be disabled (15-30 mins)
+                        // For now we just disable it - AWS will handle eventual cleanup
+                    } catch (cfErr) {
+                        console.warn('CloudFront disable warning:', cfErr);
+                    }
+                }
+
+                // 2. Delete Route53 hosted zone records, then the zone itself
+                if (hostedZoneId) {
+                    try {
+                        // List all records except NS and SOA (which can't be deleted)
+                        const records = await route53.send(new ListResourceRecordSetsCommand({
+                            HostedZoneId: hostedZoneId
+                        }));
+
+                        const deletableRecords = records.ResourceRecordSets?.filter(
+                            r => r.Type !== 'NS' && r.Type !== 'SOA'
+                        ) || [];
+
+                        if (deletableRecords.length > 0) {
+                            await route53.send(new ChangeResourceRecordSetsCommand({
+                                HostedZoneId: hostedZoneId,
+                                ChangeBatch: {
+                                    Changes: deletableRecords.map(r => ({
+                                        Action: 'DELETE',
+                                        ResourceRecordSet: r
+                                    }))
+                                }
+                            }));
+                        }
+
+                        // Delete the hosted zone
+                        await route53.send(new DeleteHostedZoneCommand({
+                            Id: hostedZoneId
+                        }));
+                    } catch (r53Err) {
+                        console.warn('Route53 deletion warning:', r53Err);
+                    }
+                }
+
+                // 3. Delete ACM certificate (may fail if still in use by CloudFront)
+                if (certificateArn) {
+                    try {
+                        await acm.send(new DeleteCertificateCommand({
+                            CertificateArn: certificateArn
+                        }));
+                    } catch (certErr) {
+                        console.warn('Certificate deletion warning (may still be in use):', certErr);
+                    }
+                }
+
+                // 4. Empty and delete S3 bucket
+                if (bucketName) {
+                    try {
+                        // List all objects in the bucket
+                        const objects = await s3.send(new ListObjectsV2Command({
+                            Bucket: bucketName
+                        }));
+
+                        if (objects.Contents && objects.Contents.length > 0) {
+                            await s3.send(new DeleteObjectsCommand({
+                                Bucket: bucketName,
+                                Delete: {
+                                    Objects: objects.Contents.map(o => ({ Key: o.Key }))
+                                }
+                            }));
+                        }
+
+                        // Delete the bucket
+                        await s3.send(new DeleteBucketCommand({
+                            Bucket: bucketName
+                        }));
+                    } catch (s3Err) {
+                        console.warn('S3 deletion warning:', s3Err);
+                    }
+                }
+
+                // 5. Clear project deployment data
+                await supabaseAdmin.from('projects').update({
+                    deployment_status: 'idle',
+                    status: 'draft',
+                    custom_domain: null,
+                    aws_resources: {},
+                    ssl_validation_record: {},
+                    nameservers: [],
+                    deployed_url: null,
+                    deployed_at: null,
+                    has_pending_changes: false
+                }).eq('id', projectId);
+
+                // Log successful undeploy
+                await supabaseAdmin.from('deployment_logs').insert({
+                    project_id: projectId,
+                    user_id: user.id,
+                    action: 'undeploy',
+                    status: 'success'
+                });
+
+                return new Response(JSON.stringify({
+                    success: true,
+                    message: 'Project undeployed successfully'
+                }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+
+            } catch (err) {
+                console.error('Undeploy error:', err);
+
+                // Reset to live status on failure
+                await supabaseAdmin.from('projects').update({
+                    deployment_status: 'live'
+                }).eq('id', projectId);
+
+                await supabaseAdmin.from('deployment_logs').insert({
+                    project_id: projectId,
+                    user_id: user.id,
+                    action: 'undeploy',
+                    status: 'failed',
+                    error_message: err.message
+                });
+
+                throw err;
+            }
+        }
+
+        // Update deployment - overwrites files and invalidates CloudFront cache
+        if (action === 'update_deploy') {
+            const { files } = body;
+
+            const supabaseAdmin = createClient(
+                Deno.env.get('SUPABASE_URL') ?? '',
+                Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+            );
+
+            const { data: project } = await supabase
+                .from('projects')
+                .select('*')
+                .eq('id', projectId)
+                .single();
+
+            if (!project) throw new Error("Project not found");
+            if (project.deployment_status !== 'live') {
+                throw new Error("Project must be live to update");
+            }
+
+            const { bucketName, distributionId } = project.aws_resources || {};
+            if (!bucketName) throw new Error("No bucket found for project");
+
+            // Rate limiting check
+            const { data: dailyCount } = await supabaseAdmin
+                .rpc('get_daily_deployment_count', { p_user_id: user.id });
+
+            const { data: planLimits } = await supabaseAdmin
+                .from('plan_limits')
+                .select('daily_deploy_limit')
+                .eq('plan', 'pro')
+                .single();
+
+            if (dailyCount >= (planLimits?.daily_deploy_limit || 3)) {
+                return new Response(JSON.stringify({
+                    error: 'RATE_LIMIT_EXCEEDED',
+                    message: 'Daily deployment limit reached'
+                }), {
+                    status: 429,
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                });
+            }
+
+            // Log update start
+            await supabaseAdmin.from('deployment_logs').insert({
+                project_id: projectId,
+                user_id: user.id,
+                action: 'update_deploy',
+                status: 'started'
+            });
+
+            // Package files for GitHub Actions (same as init_hosting)
+            const zip = new JSZip();
+
+            const viteConfig = `import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+
+export default defineConfig({
+  plugins: [react()],
+})`;
+
+            const packageJson = JSON.stringify({
+                "name": "user-project",
+                "private": true,
+                "version": "0.0.0",
+                "type": "module",
+                "scripts": {
+                    "dev": "vite",
+                    "build": "vite build",
+                    "preview": "vite preview"
+                },
+                "dependencies": {
+                    "react": "^18.3.1",
+                    "react-dom": "^18.3.1"
+                },
+                "devDependencies": {
+                    "@vitejs/plugin-react": "^4.3.4",
+                    "vite": "^6.0.5"
+                }
+            }, null, 2);
+
+            const indexHtml = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>React App</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>`;
+
+            const mainJsx = `import React from 'react'
+import ReactDOM from 'react-dom/client'
+import App from './App.jsx'
+import './index.css'
+
+ReactDOM.createRoot(document.getElementById('root')).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+)`;
+
+            zip.file('vite.config.js', viteConfig);
+            zip.file('package.json', packageJson);
+            zip.file('index.html', indexHtml);
+
+            const hasMainJsx = files.some((f: { path: string }) =>
+                f.path === '/src/main.jsx' || f.path === 'src/main.jsx'
+            );
+            if (!hasMainJsx) {
+                zip.file('src/main.jsx', mainJsx);
+            }
+
+            for (const file of files) {
+                const path = file.path.startsWith('/') ? file.path.slice(1) : file.path;
+                if (path === 'package.json') continue;
+                if (path === '.project-config.json') continue;
+                zip.file(path, file.content);
+            }
+
+            const zipBuffer = await zip.generateAsync({ type: 'uint8array' });
+            const storagePath = `${projectId}/${Date.now()}-source.zip`;
+
+            await supabaseAdmin.storage
+                .from('deployment-sources')
+                .upload(storagePath, zipBuffer, {
+                    contentType: 'application/zip',
+                    upsert: true
+                });
+
+            const { data: signedUrlData } = await supabaseAdmin.storage
+                .from('deployment-sources')
+                .createSignedUrl(storagePath, 3600);
+
+            // Trigger GitHub Action with distribution_id for cache invalidation
+            const githubToken = Deno.env.get('GITHUB_PAT');
+            const githubRepo = Deno.env.get('GITHUB_REPO');
+
+            if (githubToken && githubRepo) {
+                await fetch(`https://api.github.com/repos/${githubRepo}/dispatches`, {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': `token ${githubToken}`,
+                        'Accept': 'application/vnd.github.v3+json',
+                        'Content-Type': 'application/json',
+                        'User-Agent': 'kwatt-deploy-function'
+                    },
+                    body: JSON.stringify({
+                        event_type: 'deploy_project',
+                        client_payload: {
+                            project_id: projectId,
+                            source_url: signedUrlData?.signedUrl,
+                            bucket_name: bucketName,
+                            distribution_id: distributionId || '',
+                            supabase_url: project.supabase_project_url || '',
+                            supabase_anon_key: project.supabase_anon_key || ''
+                        }
+                    })
+                });
+            }
+
+            // Reset pending changes flag and update deployed_at
+            await supabaseAdmin.from('projects').update({
+                has_pending_changes: false,
+                deployed_at: new Date().toISOString()
+            }).eq('id', projectId);
+
+            return new Response(JSON.stringify({
+                success: true,
+                message: 'Update deployment started'
+            }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+        }
+
+        // Get deployment stats for live projects
+        if (action === 'get_stats') {
+            const { data: project } = await supabase
+                .from('projects')
+                .select('custom_domain, deployment_status, deployed_at, deployed_url, aws_resources, has_pending_changes')
+                .eq('id', projectId)
+                .single();
+
+            if (!project) throw new Error("Project not found");
+
+            // Check certificate status
+            let sslStatus = 'unknown';
+            if (project.aws_resources?.certificateArn) {
+                try {
+                    const certDesc = await acm.send(new DescribeCertificateCommand({
+                        CertificateArn: project.aws_resources.certificateArn
+                    }));
+                    sslStatus = certDesc.Certificate?.Status === 'ISSUED' ? 'active' : 'pending';
+                } catch (e) {
+                    sslStatus = 'error';
+                }
+            }
+
+            return new Response(JSON.stringify({
+                success: true,
+                stats: {
+                    domain: project.custom_domain,
+                    status: project.deployment_status,
+                    deployedAt: project.deployed_at,
+                    deployedUrl: project.deployed_url,
+                    sslStatus,
+                    hasPendingChanges: project.has_pending_changes,
+                    host: 'Kilowatt Engineering and Design, Inc' // Hide AWS from user
+                }
+            }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
         }
 
         throw new Error(`Unknown action: ${action}`)

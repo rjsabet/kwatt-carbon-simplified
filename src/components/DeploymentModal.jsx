@@ -1,14 +1,15 @@
 import React, { useState, useEffect } from 'react';
-import { X, Globe, Download, CreditCard, CheckCircle, Loader, Copy, AlertCircle, ArrowRight, Lock } from 'lucide-react';
-import { initiateHosting, checkDeploymentStatus, finalizeDeployment, RateLimitError } from '../utils/deployment';
+import { X, Globe, Download, CreditCard, CheckCircle, Loader, Copy, AlertCircle, ArrowRight, Lock, ExternalLink, Trash2 } from 'lucide-react';
+import { initiateHosting, checkDeploymentStatus, finalizeDeployment, undeployProject, updateDeployment, getDeploymentStats, RateLimitError } from '../utils/deployment';
 import JSZip from 'jszip';
 import './DeploymentModal.css';
 import { useSubscription } from '../hooks/useSubscription';
 import { UpgradeModal } from './UpgradeModal';
 import { mergeWithTemplate } from '../utils/viteProjectTemplate';
+import { supabase } from '../lib/supabase';
 
-export function DeploymentModal({ isOpen, onClose, projectId, files, projectName, supabaseConfig }) {
-    const [step, setStep] = useState('DOMAIN_SELECTION'); // DOMAIN_SELECTION, HOSTING_INPUT, PROVISIONING, INSTRUCTIONS, POLLING, SUCCESS
+export function DeploymentModal({ isOpen, onClose, projectId, files, projectName, supabaseConfig, project, onProjectUpdate }) {
+    const [step, setStep] = useState('PACKAGING'); // PACKAGING, DOMAIN_SELECTION, HOSTING_INPUT, PROVISIONING, INSTRUCTIONS, POLLING, SUCCESS, STATS
     const [plan, setPlan] = useState(null);
     const [domain, setDomain] = useState('');
     const [loading, setLoading] = useState(false);
@@ -22,9 +23,23 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
     const [upgradeReason, setUpgradeReason] = useState('deploy_feature');
     const [rateLimitInfo, setRateLimitInfo] = useState(null);
 
+    // New state for live project features
+    const [packagingProgress, setPackagingProgress] = useState('idle'); // idle, validating, preparing, ready
+    const [isLiveProject, setIsLiveProject] = useState(false);
+    const [liveStats, setLiveStats] = useState(null);
+    const [isUndeploying, setIsUndeploying] = useState(false);
+    const [hasPendingChanges, setHasPendingChanges] = useState(false);
+    const [showConfirmDeployChanges, setShowConfirmDeployChanges] = useState(false);
+    const [isUpdatingDeployment, setIsUpdatingDeployment] = useState(false);
+    const [existingLiveProject, setExistingLiveProject] = useState(null);
+
     const { subscription, canDeploy } = useSubscription();
 
-    const STEPS = [
+    // Different step configurations for new deployment vs live project
+    const STEPS = isLiveProject ? [
+        { id: 'STATS', label: 'Web App Stats' },
+    ] : [
+        { id: 'PACKAGING', label: 'Package' },
         { id: 'DOMAIN_SELECTION', label: 'Domain/Hosting' },
         { id: 'DNS_CONFIG', label: 'DNS/Config' },
         { id: 'POLLING', label: 'Verify' },
@@ -33,12 +48,17 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
     // Let's map steps to index.
 
     const getCurrentStepIndex = () => {
+        if (isLiveProject) {
+            return 0; // STATS is the only step for live projects
+        }
         if (step === 'SUCCESS') return STEPS.length;
-        if (step === 'FINALIZING') return 2; // Treat as Verify
-        if (step === 'INSTRUCTIONS') return 1; // Map INSTRUCTIONS to DNS/Config (index 1)
-        if (step === 'HOSTING_INPUT') return 1; // Map HOSTING_INPUT to DNS/Config (index 1)
-        if (step === 'POLLING' || step === 'POLLING_TIMEOUT' || step === 'DNS_MISMATCH') return 2;
-        return 0; // DOMAIN_SELECTION
+        if (step === 'FINALIZING') return 3; // Treat as Verify (index 3)
+        if (step === 'PACKAGING') return 0;
+        if (step === 'DOMAIN_SELECTION') return 1;
+        if (step === 'INSTRUCTIONS') return 2; // Map INSTRUCTIONS to DNS/Config (index 2)
+        if (step === 'HOSTING_INPUT') return 2; // Map HOSTING_INPUT to DNS/Config (index 2)
+        if (step === 'POLLING' || step === 'POLLING_TIMEOUT' || step === 'DNS_MISMATCH') return 3;
+        return 0;
     };
 
     const currentStepIndex = getCurrentStepIndex();
@@ -49,6 +69,58 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
             setFurthestStepReachedIndex(currentStepIndex);
         }
     }, [currentStepIndex, furthestStepReachedIndex]);
+
+    // Check if project is live when modal opens
+    useEffect(() => {
+        const checkProjectStatus = async () => {
+            if (!isOpen || !projectId) return;
+
+            // Check if this project is live
+            if (project?.deployment_status === 'live') {
+                setIsLiveProject(true);
+                setHasPendingChanges(project.has_pending_changes || false);
+                setStep('STATS');
+
+                // Fetch live stats
+                try {
+                    const result = await getDeploymentStats(projectId);
+                    if (result.success) {
+                        setLiveStats(result.stats);
+                    }
+                } catch (err) {
+                    console.error('Failed to fetch deployment stats:', err);
+                }
+            } else {
+                setIsLiveProject(false);
+                setStep('PACKAGING');
+
+                // Check if user has another live project (Pro limit)
+                if (subscription?.plan === 'pro') {
+                    try {
+                        const { data: session } = await supabase.auth.getSession();
+                        if (session?.session?.user) {
+                            const { data: liveProject } = await supabase
+                                .from('projects')
+                                .select('id, name')
+                                .eq('user_id', session.session.user.id)
+                                .eq('deployment_status', 'live')
+                                .neq('id', projectId)
+                                .single();
+
+                            if (liveProject) {
+                                setExistingLiveProject(liveProject);
+                            }
+                        }
+                    } catch (err) {
+                        // No existing live project found
+                        setExistingLiveProject(null);
+                    }
+                }
+            }
+        };
+
+        checkProjectStatus();
+    }, [isOpen, projectId, project?.deployment_status, project?.has_pending_changes, subscription?.plan]);
 
     const handleStepClick = (index) => {
         // Allow navigation if step is within reached range
@@ -112,7 +184,110 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
             setShowUpgradeModal(true);
             return;
         }
+
+        // Check if user has another live project
+        if (existingLiveProject) {
+            setError(`You must undeploy "${existingLiveProject.name}" first!`);
+            return;
+        }
+
         setStep('HOSTING_INPUT');
+    };
+
+    // Packaging step - validates files and prepares for deployment
+    const handlePackaging = async () => {
+        setError(null);
+        setPackagingProgress('validating');
+
+        // Simulate validation delay
+        await new Promise(resolve => setTimeout(resolve, 1000));
+
+        // Quick validation: check App.jsx exists
+        const hasAppJsx = files.some(f =>
+            f.path.includes('App.jsx') || f.path.includes('App.js')
+        );
+
+        if (!hasAppJsx) {
+            setError('Missing App.jsx file - required for deployment');
+            setPackagingProgress('idle');
+            return;
+        }
+
+        setPackagingProgress('preparing');
+        await new Promise(resolve => setTimeout(resolve, 1000));
+
+        setPackagingProgress('ready');
+        await new Promise(resolve => setTimeout(resolve, 500));
+
+        setStep('DOMAIN_SELECTION');
+    };
+
+    // Undeploy handler - removes all AWS resources
+    const handleUndeploy = async () => {
+        if (!window.confirm('Are you sure you want to undeploy? This will remove your website from the internet and delete all hosting resources.')) {
+            return;
+        }
+
+        setIsUndeploying(true);
+        setError(null);
+
+        try {
+            await undeployProject(projectId);
+
+            // Update local state
+            if (onProjectUpdate) {
+                onProjectUpdate({
+                    deployment_status: 'idle',
+                    status: 'draft',
+                    custom_domain: null,
+                    deployed_url: null,
+                    has_pending_changes: false
+                });
+            }
+
+            // Close modal after successful undeploy
+            onClose();
+        } catch (err) {
+            console.error('Undeploy failed:', err);
+            setError(err.message || 'Failed to undeploy project');
+        } finally {
+            setIsUndeploying(false);
+        }
+    };
+
+    // Deploy changes handler - updates existing deployment
+    const handleDeployChanges = async () => {
+        setShowConfirmDeployChanges(false);
+        setIsUpdatingDeployment(true);
+        setError(null);
+
+        try {
+            await updateDeployment(projectId, files);
+
+            // Update local state
+            setHasPendingChanges(false);
+            if (onProjectUpdate) {
+                onProjectUpdate({
+                    has_pending_changes: false,
+                    deployed_at: new Date().toISOString()
+                });
+            }
+
+            // Refresh stats
+            const result = await getDeploymentStats(projectId);
+            if (result.success) {
+                setLiveStats(result.stats);
+            }
+        } catch (err) {
+            console.error('Deploy changes failed:', err);
+            if (err instanceof RateLimitError) {
+                setError(`${err.message} (${err.used}/${err.dailyLimit} used today)`);
+            } else {
+                setError(err.message || 'Failed to deploy changes');
+            }
+        } finally {
+            setIsUpdatingDeployment(false);
+        }
     };
 
     const handleHostingSubmit = async () => {
@@ -299,7 +474,181 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
                         </div>
                     )}
 
-                    {step === 'DOMAIN_SELECTION' && (
+                    {/* PACKAGING Step - New first step */}
+                    {step === 'PACKAGING' && !isLiveProject && (
+                        <div className="deploy-packaging-container">
+                            <div className="deploy-packaging-progress">
+                                <div className="deploy-packaging-icon">
+                                    {packagingProgress === 'idle' ? (
+                                        <Globe size={48} style={{ color: 'var(--accent-primary)' }} />
+                                    ) : packagingProgress === 'ready' ? (
+                                        <CheckCircle size={48} style={{ color: '#22c55e' }} />
+                                    ) : (
+                                        <Loader className="animate-spin" size={48} style={{ color: 'var(--accent-primary)' }} />
+                                    )}
+                                </div>
+
+                                <h3 className="deploy-modal-title" style={{ marginBottom: '0.5rem' }}>
+                                    {packagingProgress === 'idle' && 'Ready to Package'}
+                                    {packagingProgress === 'validating' && 'Validating Files...'}
+                                    {packagingProgress === 'preparing' && 'Preparing Template...'}
+                                    {packagingProgress === 'ready' && 'Package Ready!'}
+                                </h3>
+
+                                <p className="plan-desc" style={{ marginBottom: '1.5rem', textAlign: 'center' }}>
+                                    {packagingProgress === 'idle' && 'Click below to validate your project and prepare it for deployment.'}
+                                    {packagingProgress === 'validating' && 'Checking required files and project structure...'}
+                                    {packagingProgress === 'preparing' && 'Merging your code with the deployment template...'}
+                                    {packagingProgress === 'ready' && 'Your project is ready for deployment!'}
+                                </p>
+
+                                {/* Progress stages indicator */}
+                                <div className="deploy-packaging-stages">
+                                    <div className={`deploy-packaging-stage ${packagingProgress !== 'idle' ? 'active' : ''} ${['preparing', 'ready'].includes(packagingProgress) ? 'completed' : ''}`}>
+                                        <div className="deploy-stage-dot">
+                                            {['preparing', 'ready'].includes(packagingProgress) ? <CheckCircle size={12} /> : '1'}
+                                        </div>
+                                        <span>Validate</span>
+                                    </div>
+                                    <div className={`deploy-packaging-stage ${['preparing', 'ready'].includes(packagingProgress) ? 'active' : ''} ${packagingProgress === 'ready' ? 'completed' : ''}`}>
+                                        <div className="deploy-stage-dot">
+                                            {packagingProgress === 'ready' ? <CheckCircle size={12} /> : '2'}
+                                        </div>
+                                        <span>Prepare</span>
+                                    </div>
+                                    <div className={`deploy-packaging-stage ${packagingProgress === 'ready' ? 'active completed' : ''}`}>
+                                        <div className="deploy-stage-dot">
+                                            {packagingProgress === 'ready' ? <CheckCircle size={12} /> : '3'}
+                                        </div>
+                                        <span>Ready</span>
+                                    </div>
+                                </div>
+
+                                {packagingProgress === 'idle' && (
+                                    <button
+                                        onClick={handlePackaging}
+                                        className="deploy-btn-primary"
+                                        style={{ marginTop: '1.5rem' }}
+                                    >
+                                        Package Project <ArrowRight size={18} />
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* STATS Step - For live projects */}
+                    {step === 'STATS' && isLiveProject && (
+                        <div className="deploy-stats-view">
+                            {/* Pending changes banner with shimmer */}
+                            {hasPendingChanges && (
+                                <div className="deploy-changes-banner shimmer">
+                                    <AlertCircle size={20} />
+                                    <span>Changes detected since last deployment</span>
+                                </div>
+                            )}
+
+                            <h3 className="deploy-modal-title" style={{ marginBottom: '1.5rem', textAlign: 'center' }}>
+                                Web App Stats
+                            </h3>
+
+                            <div className="deploy-stats-container">
+                                <div className="deploy-stat-row">
+                                    <span className="deploy-stat-label">SSL Status</span>
+                                    <span className="deploy-stat-value" style={{ color: liveStats?.sslStatus === 'active' ? '#22c55e' : '#facc15' }}>
+                                        {liveStats?.sslStatus === 'active' ? <><CheckCircle size={16} /> Active</> : <><Loader size={16} className="animate-spin" /> Pending</>}
+                                    </span>
+                                </div>
+                                <div className="deploy-stat-row">
+                                    <span className="deploy-stat-label">Host</span>
+                                    <span className="deploy-stat-value">
+                                        {liveStats?.host || 'Kilowatt Engineering and Design, Inc'}
+                                    </span>
+                                </div>
+                                <div className="deploy-stat-row">
+                                    <span className="deploy-stat-label">Domain</span>
+                                    <span className="deploy-stat-value">
+                                        {liveStats?.domain || project?.custom_domain}
+                                    </span>
+                                </div>
+                                <div className="deploy-stat-row">
+                                    <span className="deploy-stat-label">Deployed</span>
+                                    <span className="deploy-stat-value">
+                                        {liveStats?.deployedAt ? new Date(liveStats.deployedAt).toLocaleDateString() : 'N/A'}
+                                    </span>
+                                </div>
+                            </div>
+
+                            {/* Visit Website link */}
+                            {(liveStats?.deployedUrl || project?.deployed_url) && (
+                                <a
+                                    href={liveStats?.deployedUrl || project?.deployed_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="deploy-link-btn"
+                                    style={{ marginTop: '1rem' }}
+                                >
+                                    Visit Website <ExternalLink size={18} />
+                                </a>
+                            )}
+
+                            {/* Deploy Changes button (shimmer when pending) */}
+                            {hasPendingChanges && (
+                                <button
+                                    onClick={() => setShowConfirmDeployChanges(true)}
+                                    disabled={isUpdatingDeployment}
+                                    className={`deploy-btn-primary shimmer ${isUpdatingDeployment ? 'disabled' : ''}`}
+                                    style={{ marginTop: '1rem' }}
+                                >
+                                    {isUpdatingDeployment ? (
+                                        <><Loader className="animate-spin" size={18} /> Deploying Changes...</>
+                                    ) : (
+                                        <>Deploy Changes <ArrowRight size={18} /></>
+                                    )}
+                                </button>
+                            )}
+
+                            {/* Undeploy button */}
+                            <button
+                                onClick={handleUndeploy}
+                                disabled={isUndeploying}
+                                className="deploy-btn-danger"
+                                style={{ marginTop: '1rem' }}
+                            >
+                                {isUndeploying ? (
+                                    <><Loader className="animate-spin" size={18} /> Undeploying...</>
+                                ) : (
+                                    <><Trash2 size={18} /> Undeploy Project</>
+                                )}
+                            </button>
+
+                            {/* Deploy changes confirmation dialog */}
+                            {showConfirmDeployChanges && (
+                                <div className="deploy-confirm-overlay">
+                                    <div className="deploy-confirm-dialog">
+                                        <h4>Deploy Changes?</h4>
+                                        <p>This will update your live website with the latest changes.</p>
+                                        <div className="deploy-confirm-actions">
+                                            <button
+                                                onClick={() => setShowConfirmDeployChanges(false)}
+                                                className="deploy-btn-secondary"
+                                            >
+                                                Cancel
+                                            </button>
+                                            <button
+                                                onClick={handleDeployChanges}
+                                                className="deploy-btn-primary"
+                                            >
+                                                Deploy Changes
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {step === 'DOMAIN_SELECTION' && !isLiveProject && (
                         <div className="deploy-grid">
                             {/* Existing Domain */}
                             <SelectionCard

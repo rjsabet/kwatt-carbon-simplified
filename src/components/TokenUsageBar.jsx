@@ -10,9 +10,7 @@ export function TokenUsageBar() {
         limits,
         usage,
         loading,
-        planDisplayInfo,
-        getTokensUsedPercentage,
-        getTokensRemaining
+        getTokensUsedPercentage
     } = useSubscription();
 
     if (loading) {
@@ -43,7 +41,6 @@ export function TokenUsageBar() {
     }
 
     const percentage = getTokensUsedPercentage();
-    const remaining = getTokensRemaining();
 
     // Color coding based on usage
     let barColor = 'var(--accent-primary)'; // Purple - normal
@@ -117,18 +114,16 @@ export function TokenUsageBar() {
                 </div>
             </div>
 
-            {/* Remaining tokens */}
-            <div style={{
-                fontSize: '0.65rem',
-                color: percentage >= 95 ? '#ef4444' : 'var(--text-muted)',
-                marginTop: '0.35rem'
-            }}>
-                {percentage >= 100 ? (
-                    <span style={{ color: '#ef4444' }}>Limit reached</span>
-                ) : (
-                    <span>{formatTokens(remaining)} remaining this month</span>
-                )}
-            </div>
+            {/* Limit reached warning */}
+            {percentage >= 100 && (
+                <div style={{
+                    fontSize: '0.65rem',
+                    color: '#ef4444',
+                    marginTop: '0.35rem'
+                }}>
+                    Limit reached
+                </div>
+            )}
         </div>
     );
 }

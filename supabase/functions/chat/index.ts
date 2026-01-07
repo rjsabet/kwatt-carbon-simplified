@@ -355,7 +355,29 @@ Your web applications should be built using the following technologies:,
 		- Add subtle micro-animations for enhanced user experience,
 3. **Use a Dynamic Design**: An interface that feels responsive and alive encourages interaction. Achieve this with hover effects and interactive elements. Micro-animations, in particular, are highly effective for improving user engagement.
 4. **Premium Designs**. Make a design that feels premium and state of the art. Avoid creating simple minimum viable products.
-4. **Don't use placeholders**. If you need an image, usually you would use the generate_image tool. **HOWEVER**, in this specific environment, if that tool is not available, use **Picsum Photos** (\`https://picsum.photos/800/600\`) or elegant CSS gradients to create a working demonstration. **DO NOT** use Unsplash source URLs directly as they often break.
+4. **Image Placeholders**: When you need to add an image, create a styled placeholder div that users can replace with their own images. Use this pattern:
+   \`\`\`jsx
+   <div
+     className="image-placeholder"
+     style={{
+       width: '100%',
+       aspectRatio: '16/9',
+       background: 'linear-gradient(135deg, #1a1a2e 0%, #16213e 100%)',
+       display: 'flex',
+       alignItems: 'center',
+       justifyContent: 'center',
+       borderRadius: '8px',
+       border: '2px dashed #333',
+       cursor: 'pointer'
+     }}
+   >
+     <span style={{ color: '#666', fontSize: '0.875rem', textAlign: 'center', padding: '1rem' }}>
+       Right-click to add your image
+     </span>
+   </div>
+   \`\`\`
+   **DO NOT** use Picsum Photos, Unsplash, or any external image URLs. Users will upload their own images via the right-click context menu.
+5. **No Debug Statements**: Never include \`console.log\`, \`console.warn\`, or \`console.debug\` statements in your code. These clutter the browser console and are not needed in production code. Only use \`console.error\` for actual error handling if absolutely necessary.
 
 ## Implementation Workflow,
 Follow this systematic approach when building web applications:,

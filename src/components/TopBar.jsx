@@ -1,21 +1,46 @@
 import React, { useState } from 'react';
-import { Terminal, LogOut, User } from 'lucide-react';
+import { LogOut, CreditCard, Loader } from 'lucide-react';
 import { useAuth } from './AuthProvider';
 import { useNavigate } from 'react-router-dom';
 import { TokenUsageBar } from './TokenUsageBar';
 import { useSubscription } from '../hooks/useSubscription';
+import { supabase } from '../lib/supabase';
 
 export function TopBar() {
     const { session, signOut } = useAuth();
     const navigate = useNavigate();
     const [showDropdown, setShowDropdown] = useState(false);
-    const { planDisplayInfo } = useSubscription();
+    const [portalLoading, setPortalLoading] = useState(false);
+    const { planDisplayInfo, subscription } = useSubscription();
 
     const userInitial = session?.user?.email?.[0]?.toUpperCase() || 'U';
 
     const handleSignOut = async () => {
         await signOut();
         navigate('/auth');
+    };
+
+    const handleManageSubscription = async () => {
+        // Only paid plans can manage subscription
+        if (!subscription?.stripe_customer_id) {
+            return;
+        }
+
+        setPortalLoading(true);
+        try {
+            const { data, error } = await supabase.functions.invoke('manage-subscription', {
+                body: { action: 'get_portal_url' }
+            });
+
+            if (error) throw error;
+            if (data?.url) {
+                window.location.href = data.url;
+            }
+        } catch (err) {
+            console.error('Failed to open billing portal:', err);
+        } finally {
+            setPortalLoading(false);
+        }
     };
 
     return (
@@ -121,6 +146,39 @@ export function TopBar() {
                             </div>
 
                             <TokenUsageBar />
+
+                            {/* Manage Subscription - only for paid plans */}
+                            {subscription?.stripe_customer_id && (
+                                <button
+                                    onClick={handleManageSubscription}
+                                    disabled={portalLoading}
+                                    style={{
+                                        width: '100%',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.5rem',
+                                        padding: '0.5rem 0.75rem',
+                                        background: 'transparent',
+                                        border: 'none',
+                                        color: 'var(--text-secondary)',
+                                        cursor: portalLoading ? 'wait' : 'pointer',
+                                        fontSize: '0.875rem',
+                                        textAlign: 'left',
+                                        borderRadius: '4px',
+                                        borderBottom: '1px solid var(--border-primary)',
+                                        marginBottom: '0.25rem'
+                                    }}
+                                    onMouseEnter={(e) => !portalLoading && (e.currentTarget.style.background = 'rgba(119, 123, 214, 0.1)')}
+                                    onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
+                                >
+                                    {portalLoading ? (
+                                        <Loader size={16} style={{ animation: 'spin 1s linear infinite' }} />
+                                    ) : (
+                                        <CreditCard size={16} />
+                                    )}
+                                    Manage Subscription
+                                </button>
+                            )}
 
                             <button
                                 onClick={handleSignOut}
