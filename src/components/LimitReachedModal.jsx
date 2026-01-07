@@ -4,7 +4,8 @@ import { X, Clock, Calendar } from 'lucide-react';
 export function LimitReachedModal({
     isOpen,
     onClose,
-    resetDate
+    resetDate,
+    resetsMonthly = true
 }) {
     if (!isOpen) return null;
 
@@ -63,7 +64,7 @@ export function LimitReachedModal({
                             fontWeight: 600,
                             color: 'var(--text-primary)'
                         }}>
-                            Monthly Limit Reached
+                            {resetsMonthly ? 'Monthly Limit Reached' : 'Generation Limit Reached'}
                         </h2>
                     </div>
                     <button
@@ -102,7 +103,9 @@ export function LimitReachedModal({
                         color: 'var(--text-primary)',
                         marginBottom: '0.75rem'
                     }}>
-                        You've used all your generations this month
+                        {resetsMonthly
+                            ? "You've used all your generations this month"
+                            : "You've used all your available generations"}
                     </h3>
 
                     <p style={{
@@ -111,9 +114,17 @@ export function LimitReachedModal({
                         marginBottom: '1.5rem',
                         lineHeight: 1.6
                     }}>
-                        Your generation limit resets on <strong style={{ color: 'var(--text-primary)' }}>{formatDate(resetDate)}</strong>.
-                        {daysLeft !== null && daysLeft > 0 && (
-                            <span> That's {daysLeft} day{daysLeft !== 1 ? 's' : ''} from now.</span>
+                        {resetsMonthly ? (
+                            <>
+                                Your generation limit resets on <strong style={{ color: 'var(--text-primary)' }}>{formatDate(resetDate)}</strong>.
+                                {daysLeft !== null && daysLeft > 0 && (
+                                    <span> That's {daysLeft} day{daysLeft !== 1 ? 's' : ''} from now.</span>
+                                )}
+                            </>
+                        ) : (
+                            <>
+                                Your free preview tokens have been fully used. Upgrade to a paid plan to continue generating.
+                            </>
                         )}
                     </p>
 

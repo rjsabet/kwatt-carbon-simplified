@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, StopCircle, Undo, ThumbsUp, ThumbsDown, Image as ImageIcon, ChevronDown } from 'lucide-react';
+import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, StopCircle, Undo, ThumbsUp, ThumbsDown, Image as ImageIcon, ChevronDown, X } from 'lucide-react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../components/AuthProvider';
@@ -235,6 +235,7 @@ export function Editor() {
     // Context Menu State
     const [contextMenu, setContextMenu] = useState(null);
     const contextMenuRef = useRef(null);
+    const tokenTooltipRef = useRef(null);
     const hiddenFileInputRef = useRef(null);
     const messagesEndRef = useRef(null);
     const chatContainerRef = useRef(null); // Ref for the scrollable container
@@ -250,6 +251,7 @@ export function Editor() {
     const autoFixStoppedRef = useRef(false); // CRITICAL: Flag to completely stop auto-fix after user stops
 
     const lastErrorRef = useRef(''); // Track last error to prevent duplicates
+    const patchFailureCountRef = useRef({}); // Track consecutive patch failures per file path
 
     // Feedback State
     const [feedbackStatus, setFeedbackStatus] = useState({}); // { [msgIndex]: 'up' | 'down' }
@@ -849,6 +851,25 @@ export default function App() {
             // Force Preview Reload
             setPreviewKey(prev => prev + 1);
 
+            // Check for files with excessive patch failures
+            const PATCH_FAILURE_THRESHOLD = 2;
+            const filesNeedingRecovery = Object.entries(patchFailureCountRef.current)
+                .filter(([, count]) => count >= PATCH_FAILURE_THRESHOLD)
+                .map(([path]) => path);
+
+            if (filesNeedingRecovery.length > 0) {
+                console.warn('Files with patch failures requiring recovery:', filesNeedingRecovery);
+                // Add a system message suggesting to request full file
+                setMessages(prev => [...prev, {
+                    role: 'system',
+                    content: `⚠️ Some file patches could not be applied cleanly: ${filesNeedingRecovery.join(', ')}. The AI may need to regenerate the full file if issues persist.`
+                }]);
+                // Reset failure counts after warning
+                filesNeedingRecovery.forEach(path => {
+                    patchFailureCountRef.current[path] = 0;
+                });
+            }
+
             // Note: Incomplete generation detection disabled - was causing false positives
             // Preview errors will still trigger auto-fix when needed
 
@@ -1019,11 +1040,18 @@ export default function App() {
         return () => window.removeEventListener('message', handleMessage);
     }, [isStreaming]); // Re-create handler when streaming state changes
 
-    // Close context menu on click outside
+    // Close context menu and token tooltip on click outside
     useEffect(() => {
         const handleClick = (e) => {
             if (contextMenuRef.current && !contextMenuRef.current.contains(e.target)) {
                 setContextMenu(null);
+            }
+            if (tokenTooltipRef.current && !tokenTooltipRef.current.contains(e.target)) {
+                // Also check if clicking on the progress circle itself (to allow toggle)
+                const isProgressCircle = e.target.closest('[data-progress-circle]');
+                if (!isProgressCircle) {
+                    setShowTokenTooltip(false);
+                }
             }
         };
         window.addEventListener('click', handleClick);
@@ -1262,47 +1290,125 @@ export default function App() {
         };
     };
 
-    const applyPatch = (originalContent, patchContent) => {
+    const applyPatch = (originalContent, patchContent, filePath = '') => {
         // Format: <<<< SEARCH ... ==== ... >>>>
-        // Improved regex to handle potential whitespace issues
-        // We match: <<<< SEARCH (any whitespace) CONTENT (any whitespace) ==== (any whitespace) REPLACEMENT (any whitespace) >>>>
-        // Use non-greedy match for content
         const searchRegex = /<<<< SEARCH\s*([\s\S]*?)\s*====\s*([\s\S]*?)\s*>>>>/g;
 
         let newContent = originalContent;
         let match;
+        let patchesApplied = 0;
+        let patchesFailed = 0;
 
-        // Reset regex state just in case
         searchRegex.lastIndex = 0;
 
         while ((match = searchRegex.exec(patchContent)) !== null) {
             let [_, searchBlock, replaceBlock] = match;
 
-            // Trim whitespace from blocks to aid matching if exact match fails
-            // But usually code indentation matters. 
-            // Let's first try exact match (captured), if fails, try trimmed?
-
-            // Problem: The regex captures 'searchBlock' with potentially leading/trailing newlines if they are inside the tags.
-            // The tags are on their own lines usually.
-
-            // Let's strip the FIRST newline if it exists in the capture group, because <<<< SEARCH is followed by \n usually.
+            // Strip leading/trailing newlines from captured blocks
             if (searchBlock.startsWith('\n')) searchBlock = searchBlock.substring(1);
             if (replaceBlock.startsWith('\n')) replaceBlock = replaceBlock.substring(1);
-
-            // Also strip LAST newline
             if (searchBlock.endsWith('\n')) searchBlock = searchBlock.substring(0, searchBlock.length - 1);
             if (replaceBlock.endsWith('\n')) replaceBlock = replaceBlock.substring(0, replaceBlock.length - 1);
 
+            // Try matching strategies in order of precision
+            let matched = false;
+
+            // Strategy 1: Exact match
             if (newContent.includes(searchBlock)) {
                 newContent = newContent.replace(searchBlock, replaceBlock);
+                matched = true;
+            }
+
+            // Strategy 2: Whitespace-normalized match (collapse multiple spaces/newlines)
+            if (!matched) {
+                const normalizeWS = (s) => s.replace(/[ \t]+/g, ' ').replace(/\r\n/g, '\n');
+                const normalizedSearch = normalizeWS(searchBlock);
+                const normalizedContent = normalizeWS(newContent);
+
+                if (normalizedContent.includes(normalizedSearch)) {
+                    // Find the original text that corresponds to the normalized match
+                    const lines = newContent.split('\n');
+                    const searchLines = searchBlock.split('\n').map(l => l.trim());
+
+                    for (let i = 0; i <= lines.length - searchLines.length; i++) {
+                        const candidateLines = lines.slice(i, i + searchLines.length);
+                        const candidateTrimmed = candidateLines.map(l => l.trim());
+
+                        if (candidateTrimmed.every((l, idx) => l === searchLines[idx])) {
+                            // Found match - reconstruct with original indentation applied to replacement
+                            const originalIndent = lines[i].match(/^[\t ]*/)?.[0] || '';
+                            const replaceLines = replaceBlock.split('\n');
+                            const indentedReplace = replaceLines.map((l, idx) => {
+                                if (idx === 0) return originalIndent + l.trimStart();
+                                // Preserve relative indentation for subsequent lines
+                                const searchLineIndent = searchBlock.split('\n')[idx]?.match(/^[\t ]*/)?.[0]?.length || 0;
+                                const replaceLineIndent = l.match(/^[\t ]*/)?.[0]?.length || 0;
+                                const indentDiff = replaceLineIndent - searchLineIndent;
+                                return originalIndent + ' '.repeat(Math.max(0, indentDiff)) + l.trimStart();
+                            }).join('\n');
+
+                            lines.splice(i, searchLines.length, ...indentedReplace.split('\n'));
+                            newContent = lines.join('\n');
+                            matched = true;
+                            console.log("Patch applied with whitespace-normalized matching");
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Strategy 3: Fuzzy line-by-line match (find best substring match)
+            if (!matched) {
+                const searchLines = searchBlock.split('\n');
+                const contentLines = newContent.split('\n');
+
+                // Try to find a sequence of lines that closely matches
+                for (let i = 0; i <= contentLines.length - searchLines.length; i++) {
+                    let matchScore = 0;
+                    for (let j = 0; j < searchLines.length; j++) {
+                        const searchLine = searchLines[j].trim();
+                        const contentLine = contentLines[i + j].trim();
+                        if (searchLine === contentLine) matchScore++;
+                        else if (contentLine.includes(searchLine) || searchLine.includes(contentLine)) matchScore += 0.5;
+                    }
+
+                    // Require >80% match
+                    if (matchScore / searchLines.length >= 0.8) {
+                        const originalIndent = contentLines[i].match(/^[\t ]*/)?.[0] || '';
+                        const replaceLines = replaceBlock.split('\n').map((l, idx) =>
+                            idx === 0 ? originalIndent + l.trimStart() : l
+                        );
+                        contentLines.splice(i, searchLines.length, ...replaceLines);
+                        newContent = contentLines.join('\n');
+                        matched = true;
+                        console.log("Patch applied with fuzzy line matching (score: " + (matchScore / searchLines.length * 100).toFixed(0) + "%)");
+                        break;
+                    }
+                }
+            }
+
+            if (matched) {
+                patchesApplied++;
             } else {
-                console.warn("Patch failed: Search block not found in file.", { searchBlock, fileLength: newContent.length });
-                // Fallback: Try a trimmed search?
-                // This is risky for whitespace sensitive languages (Python), but file for JS/React.
-                // For now, robust failure is better than silent failure.
-                // We could also try ignoring whitespace?
+                patchesFailed++;
+                console.warn("Patch failed: Search block not found in file.", {
+                    searchBlockPreview: searchBlock.substring(0, 100) + '...',
+                    fileLength: newContent.length
+                });
             }
         }
+
+        // Track patch failures for auto-recovery
+        if (filePath) {
+            if (patchesFailed > 0) {
+                patchFailureCountRef.current[filePath] = (patchFailureCountRef.current[filePath] || 0) + patchesFailed;
+                console.warn(`Patch failure count for ${filePath}: ${patchFailureCountRef.current[filePath]}`);
+            } else if (patchesApplied > 0) {
+                // Reset failure count on successful patch
+                patchFailureCountRef.current[filePath] = 0;
+            }
+        }
+
         return newContent;
     };
 
@@ -1318,7 +1424,7 @@ export default function App() {
                 const newFiles = [...prev];
                 let finalContent = content;
                 if (type === 'UPDATE') {
-                    finalContent = applyPatch(newFiles[idx].content, content);
+                    finalContent = applyPatch(newFiles[idx].content, content, path);
                 }
                 newFiles[idx] = { ...newFiles[idx], content: finalContent };
                 return newFiles;
@@ -2162,6 +2268,7 @@ export default function App() {
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                 {/* Token Usage Indicator */}
                                 <div
+                                    data-progress-circle
                                     style={{
                                         position: 'relative',
                                         width: '20px',
@@ -2192,21 +2299,34 @@ export default function App() {
 
                                     {/* Detailed Tooltip */}
                                     {showTokenTooltip && (
-                                        <div style={{
-                                            position: 'absolute',
-                                            bottom: '100%',
-                                            right: '-50px', // Center align relative to parent or offset
-                                            marginBottom: '10px',
-                                            background: '#252525',
-                                            border: '1px solid var(--border-primary)',
-                                            borderRadius: '8px',
-                                            padding: '0.75rem',
-                                            width: '260px',
-                                            boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
-                                            zIndex: 1000,
-                                            cursor: 'default'
-                                        }} onClick={(e) => e.stopPropagation()}>
-                                            <div style={{ fontSize: '0.85rem', fontWeight: '600', marginBottom: '0.5rem', color: 'var(--text-primary)' }}>Context Usage</div>
+                                        <div
+                                            ref={tokenTooltipRef}
+                                            style={{
+                                                position: 'absolute',
+                                                bottom: '100%',
+                                                right: '-50px',
+                                                marginBottom: '10px',
+                                                background: '#252525',
+                                                border: '1px solid var(--border-primary)',
+                                                borderRadius: '8px',
+                                                padding: '0.75rem',
+                                                width: '260px',
+                                                boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                                                zIndex: 1000,
+                                                cursor: 'default'
+                                            }}
+                                            onClick={(e) => e.stopPropagation()}
+                                        >
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                                                <div style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)' }}>Context Usage</div>
+                                                <button
+                                                    onClick={(e) => { e.stopPropagation(); setShowTokenTooltip(false); }}
+                                                    style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '4px' }}
+                                                    aria-label="Close tooltip"
+                                                >
+                                                    <X size={14} />
+                                                </button>
+                                            </div>
                                             <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.5rem', lineHeight: '1.4' }}>
                                                 This indicator shows how much "short-term memory" the project is using. When it fills up, older messages are summarized to save space.
                                             </div>
@@ -2441,17 +2561,7 @@ export default function App() {
                                 <div
                                     ref={contextMenuRef}
                                     style={{
-                                        position: 'fixed', // Fixed to maintain position even if scrolled? Or Absolute? 
-                                        // Event coordinates (clientX/Y) are viewport relative, so Fixed is best.
-                                        // But since we are in an iframe message, we need to offset? 
-                                        // Wait, clientX/Y from iframe are relative to IFRAME viewport.
-                                        // We need to calculate position relative to the main window.
-                                        // SandpackPreview iframe is inside.
-                                        // The coordinates we get from postMessage are relative to the Iframe's viewport.
-                                        // We need to add the iframe's offset on the screen.
-                                        // Position the context menu relative to the preview panel
-                                        // The coordinates from iframe are relative to iframe viewport
-                                        // Add left panel width (400px) and header height (50px) as offsets
+                                        position: 'fixed',
                                         left: contextMenu.x + 400,
                                         top: contextMenu.y + 50,
                                         background: 'var(--bg-secondary)',
@@ -2463,8 +2573,15 @@ export default function App() {
                                         padding: '0.5rem 0'
                                     }}
                                 >
-                                    <div style={{ padding: '0.5rem 1rem', borderBottom: '1px solid var(--border-primary)', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                                        {contextMenu.target.tagName}
+                                    <div style={{ padding: '0.5rem 1rem', borderBottom: '1px solid var(--border-primary)', fontSize: '0.75rem', color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                        <span>{contextMenu.target.tagName}</span>
+                                        <button
+                                            onClick={() => setContextMenu(null)}
+                                            style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '4px' }}
+                                            aria-label="Close menu"
+                                        >
+                                            <X size={14} />
+                                        </button>
                                     </div>
 
                                     <button

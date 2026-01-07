@@ -9,7 +9,7 @@ const PLANS = [
         priceSubtext: 'forever',
         features: [
             { text: '1 project', included: true },
-            { text: 'Smaller generation limits', included: true },
+            { text: '70k lifetime tokens', included: true },
             { text: 'Download project', included: false },
             { text: 'Custom domain deployment', included: false }
         ],
@@ -22,7 +22,7 @@ const PLANS = [
         priceSubtext: '/month',
         features: [
             { text: '1 project', included: true },
-            { text: 'Standard generation limits', included: true },
+            { text: '1M tokens / month', included: true },
             { text: 'Download project', included: true },
             { text: 'Custom domain deployment', included: false }
         ],
@@ -35,7 +35,7 @@ const PLANS = [
         priceSubtext: '/month',
         features: [
             { text: 'Up to 5 projects', included: true },
-            { text: 'Generous generation limits', included: true },
+            { text: '3M tokens / month', included: true },
             { text: 'Download project', included: true },
             { text: 'Custom domain deployment', included: true }
         ],

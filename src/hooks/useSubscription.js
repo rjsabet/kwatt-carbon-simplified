@@ -41,7 +41,7 @@ export function useSubscription() {
             const subData = subDataArray[0];
             setSubscription(subData);
 
-            // Fetch plan limits
+            // Fetch plan limits (including resets_monthly)
             const { data: limitsData, error: limitsError } = await supabase
                 .from('plan_limits')
                 .select('*')
@@ -54,12 +54,18 @@ export function useSubscription() {
                 setLimits(limitsData);
             }
 
-            // Fetch current token usage for billing period
-            const { data: tokenData, error: tokenError } = await supabase
+            // Fetch current token usage - filter by billing period only if plan resets monthly
+            let tokenQuery = supabase
                 .from('token_usage')
                 .select('input_tokens, output_tokens')
-                .eq('user_id', session.user.id)
-                .gte('created_at', subData.current_period_start);
+                .eq('user_id', session.user.id);
+
+            // Only filter by date if this plan resets monthly
+            if (limitsData?.resets_monthly !== false) {
+                tokenQuery = tokenQuery.gte('created_at', subData.current_period_start);
+            }
+
+            const { data: tokenData, error: tokenError } = await tokenQuery;
 
             if (tokenError) {
                 console.error('Error fetching token usage:', tokenError);
@@ -129,9 +135,11 @@ export function useSubscription() {
     }, [limits, usage.currentTokens]);
 
     const getResetDate = useCallback(() => {
+        // No reset date for plans that don't reset monthly (e.g., Preview lifetime)
+        if (limits?.resets_monthly === false) return null;
         if (!subscription?.current_period_end) return null;
         return new Date(subscription.current_period_end);
-    }, [subscription]);
+    }, [subscription, limits]);
 
     // Create subscription for new user
     const createSubscription = useCallback(async (plan) => {

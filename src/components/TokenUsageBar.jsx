@@ -74,7 +74,7 @@ export function TokenUsageBar() {
                 color: 'var(--text-muted)',
                 marginBottom: '0.25rem'
             }}>
-                <span>Token Usage</span>
+                <span>{limits.resets_monthly === false ? 'Lifetime Usage' : 'Token Usage'}</span>
                 <span>
                     {formatTokens(usage.currentTokens)} / {formatTokens(limits.monthly_tokens)}
                 </span>
@@ -121,7 +121,7 @@ export function TokenUsageBar() {
                     color: '#ef4444',
                     marginTop: '0.35rem'
                 }}>
-                    Limit reached
+                    {limits.resets_monthly === false ? 'Lifetime limit reached' : 'Limit reached'}
                 </div>
             )}
         </div>
