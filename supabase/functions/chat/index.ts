@@ -756,8 +756,6 @@ Deno.serve(async (req) => {
             files || [],
             messages
         );
-        console.log('Content type detected:', detectionResult.type, 'confidence:', detectionResult.confidence, 'signals:', detectionResult.signals.slice(0, 5));
-
         // Get the domain-specific section based on detected type
         let domainSection = DOMAIN_SECTIONS[detectionResult.type] || DOMAIN_SECTIONS.web_app;
 
@@ -789,15 +787,12 @@ Deno.serve(async (req) => {
 
         if (phase === 'plan') {
             // Phase 1: Planning only - use lean planning prompt
-            console.log('Two-phase generation: PLANNING phase');
             systemPromptText = buildPlanningPrompt(detectionResult, fileContext);
         } else if (phase === 'generate' && approvedPlan) {
             // Phase 2: Generation with approved plan - use focused generation prompt
-            console.log('Two-phase generation: GENERATION phase');
             systemPromptText = buildGenerationPrompt(approvedPlan, detectionResult, fileContext, domainSection);
         } else if (phase === 'plan_followup' && approvedPlan) {
             // Plan followup: User is asking questions or requesting modifications
-            console.log('Two-phase generation: PLAN FOLLOWUP phase');
             systemPromptText = buildPlanFollowupPrompt(approvedPlan, detectionResult, fileContext);
         } else {
             // Standard mode (fast mode or planning mode without two-phase)

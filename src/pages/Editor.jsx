@@ -269,6 +269,7 @@ export function Editor() {
 
     const [genericModal, setGenericModal] = useState({ isOpen: false, title: '', content: '' });
     const [rollbackConfirm, setRollbackConfirm] = useState({ isOpen: false, msgIndex: null, targetMsg: null });
+    const [feedbackModal, setFeedbackModal] = useState({ isOpen: false, index: null, reason: '' });
 
     // Responsive State for Mobile/Tablet
     const { deviceType, isMobile, isTablet, isDesktop, isMobileOrTablet } = useResponsive();
@@ -648,22 +649,28 @@ export default function App() {
     const handleFeedback = async (index, rating) => {
         setFeedbackStatus(prev => ({ ...prev, [index]: rating }));
 
-        // If thumbs down, we could ask for reason, but for now just log it
-        // Or open a modal? Requirement: "If the feedback is a thumbs down, we need to collect why"
         if (rating === 'down') {
-            const reason = prompt("What went wrong? (Optional)");
-            if (reason !== null) {
-                await submitFeedback(rating, reason, index);
-            } else {
-                // User cancelled, maybe revert? or submit without reason?
-                // Let's submit without reason if they cancel prompt but still clicked down?
-                // Or better, just undo the click?
-                // Let's assume prompt is simple enough for now.
-                await submitFeedback(rating, "", index);
-            }
+            // Open feedback modal to collect reason
+            setFeedbackModal({ isOpen: true, index, reason: '' });
         } else {
             await submitFeedback(rating, null, index);
         }
+    };
+
+    const submitFeedbackFromModal = async () => {
+        const { index, reason } = feedbackModal;
+        await submitFeedback('down', reason || '', index);
+        setFeedbackModal({ isOpen: false, index: null, reason: '' });
+    };
+
+    const cancelFeedbackModal = () => {
+        // User cancelled - revert the thumbs down status
+        setFeedbackStatus(prev => {
+            const updated = { ...prev };
+            delete updated[feedbackModal.index];
+            return updated;
+        });
+        setFeedbackModal({ isOpen: false, index: null, reason: '' });
     };
 
     const submitFeedback = async (rating, reason, index) => {
@@ -3388,6 +3395,65 @@ root.render(
                             <p style={{ color: '#ef4444', fontSize: '0.875rem' }}>
                                 This action is irreversible. Tokens used will not be refunded.
                             </p>
+                        </Modal>
+
+                        {/* Feedback Modal */}
+                        <Modal
+                            isOpen={feedbackModal.isOpen}
+                            onClose={cancelFeedbackModal}
+                            title="What went wrong?"
+                            footer={
+                                <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
+                                    <button
+                                        onClick={cancelFeedbackModal}
+                                        style={{
+                                            padding: '0.5rem 1rem',
+                                            background: 'transparent',
+                                            border: '1px solid var(--border-primary)',
+                                            color: 'var(--text-secondary)',
+                                            borderRadius: '4px',
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        onClick={submitFeedbackFromModal}
+                                        style={{
+                                            padding: '0.5rem 1rem',
+                                            background: 'var(--accent-primary)',
+                                            border: 'none',
+                                            color: 'white',
+                                            borderRadius: '4px',
+                                            cursor: 'pointer',
+                                            fontWeight: 500
+                                        }}
+                                    >
+                                        Submit Feedback
+                                    </button>
+                                </div>
+                            }
+                        >
+                            <p style={{ marginBottom: '0.75rem', color: 'var(--text-secondary)' }}>
+                                Help us improve by letting us know what went wrong with this response.
+                            </p>
+                            <textarea
+                                value={feedbackModal.reason}
+                                onChange={(e) => setFeedbackModal(prev => ({ ...prev, reason: e.target.value }))}
+                                placeholder="Describe the issue... (optional)"
+                                style={{
+                                    width: '100%',
+                                    minHeight: '100px',
+                                    padding: '0.75rem',
+                                    background: 'var(--bg-tertiary)',
+                                    border: '1px solid var(--border-primary)',
+                                    borderRadius: '6px',
+                                    color: 'var(--text-primary)',
+                                    fontSize: '0.875rem',
+                                    resize: 'vertical',
+                                    fontFamily: 'inherit'
+                                }}
+                            />
                         </Modal>
                     </div>
                 )
