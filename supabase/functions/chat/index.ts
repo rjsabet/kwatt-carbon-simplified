@@ -284,6 +284,14 @@ const DOMAIN_SECTIONS: Record<ContentType, string> = {
 - Final CTA section before footer
 - Email capture with compelling offer
 
+**Mobile Navigation (CRITICAL):**
+- NEVER display nav links inline on mobile viewports - they overflow
+- ALWAYS use a hamburger menu (☰) for screens under 768px
+- Desktop: nav links visible inline, hamburger hidden
+- Mobile: hamburger visible, nav links in dropdown/overlay
+- Use useState to control menu open/close state
+- Include close button (X icon) in mobile menu
+
 **Performance & SEO:**
 - Optimize for Core Web Vitals
 - Proper heading hierarchy (single H1)
@@ -367,6 +375,15 @@ Your web applications should be built using the following technologies:
 2. **Typography**: Force the use of 'Outfit' or 'Inter' from Google Fonts. Use large, bold headings with high contrast against the background.
 3. **Monochromatic Base + Accent**: Use a clean white/off-white (or deep charcoal) base with exactly ONE high-energy accent color (like Ramp's signature neon green or a cobalt blue).
 4. **SVG Sophistication**: Use Lucide-React icons for crisp, lightweight iconography. Never use emojis for professional UI elements.
+
+## Mobile Navigation (MANDATORY)
+- **NEVER** display nav links inline on mobile - they will overflow and break the layout
+- **ALWAYS** implement a hamburger menu (Menu icon from lucide-react) for screens < 768px
+- Use useState to toggle the mobile menu open/closed
+- Desktop: Show nav links inline, hide hamburger
+- Mobile: Hide nav links, show hamburger button that reveals a dropdown/overlay menu
+- Include proper aria-expanded and aria-controls attributes
+- Mobile menu should have a close button (X icon)
 
 ## Implementation Workflow
 1. Start by creating/modifying \`index.css\` with design system tokens
@@ -568,6 +585,24 @@ RESPONSIVE DESIGN:
 - Breakpoints: 480px (phones), 768px (tablets), 1024px (laptops), 1280px (desktops)
 - Touch targets: minimum 44x44px
 - Fluid typography with clamp()
+
+**MOBILE NAVIGATION (CRITICAL)**:
+- NEVER use inline horizontal nav links on mobile - they overflow and look broken
+- ALWAYS implement a hamburger menu (☰) for mobile viewports (<768px)
+- Hamburger button: visible on mobile, hidden on desktop
+- Nav links: hidden on mobile (shown in dropdown), inline on desktop
+- Use useState to toggle mobile menu open/closed
+- Mobile menu should slide down or overlay, with proper close button
+- Add aria-expanded and aria-controls for accessibility
+- Pattern:
+  \`\`\`jsx
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  // In JSX:
+  <button className="hamburger" onClick={() => setMobileMenuOpen(!mobileMenuOpen)}>
+    {mobileMenuOpen ? <X /> : <Menu />}
+  </button>
+  <nav className={mobileMenuOpen ? 'nav-open' : 'nav-closed'}>...</nav>
+  \`\`\`
 
 ---
 CODE QUALITY:
