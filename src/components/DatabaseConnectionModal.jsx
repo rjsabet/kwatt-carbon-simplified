@@ -38,7 +38,7 @@ export function DatabaseConnectionModal({
         if (step === 'SETUP') return 0;
         if (step === 'AUTHORIZING') return 1;
         if (step === 'PROJECT_SELECT') return 2;
-        if (step === 'SUCCESS') return 3;
+        if (step === 'SUCCESS' || step === 'MANAGE') return 3;
         return 0;
     };
 
