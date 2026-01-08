@@ -2,6 +2,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, StopCircle, Undo, ThumbsUp, ThumbsDown, Image as ImageIcon, ChevronDown, X, Layers } from 'lucide-react';
 import { useParams, useNavigate } from 'react-router-dom';
+import ReactMarkdown from 'react-markdown';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../components/AuthProvider';
 import { SandpackProvider, SandpackLayout, SandpackPreview, useSandpack } from "@codesandbox/sandpack-react";
@@ -1864,8 +1865,33 @@ export default function App() {
                 {filteredSegments.map((seg, i) => {
                     if (seg.type === 'text') {
                         return (
-                            <div key={i} style={{ whiteSpace: 'pre-wrap', lineHeight: '1.5' }}>
-                                {seg.content}
+                            <div key={i} className="chat-markdown" style={{ lineHeight: '1.6' }}>
+                                <ReactMarkdown
+                                    components={{
+                                        // Style code blocks
+                                        code: ({node, inline, className, children, ...props}) => (
+                                            inline 
+                                                ? <code style={{ background: 'var(--bg-tertiary)', padding: '0.1em 0.3em', borderRadius: '3px', fontSize: '0.9em' }} {...props}>{children}</code>
+                                                : <pre style={{ background: 'var(--bg-tertiary)', padding: '0.75rem', borderRadius: '4px', overflow: 'auto' }}><code {...props}>{children}</code></pre>
+                                        ),
+                                        // Style links
+                                        a: ({node, ...props}) => <a style={{ color: 'var(--accent-primary)' }} {...props} />,
+                                        // Style lists
+                                        ul: ({node, ...props}) => <ul style={{ paddingLeft: '1.5rem', margin: '0.5rem 0' }} {...props} />,
+                                        ol: ({node, ...props}) => <ol style={{ paddingLeft: '1.5rem', margin: '0.5rem 0' }} {...props} />,
+                                        li: ({node, ...props}) => <li style={{ marginBottom: '0.25rem' }} {...props} />,
+                                        // Style paragraphs with spacing
+                                        p: ({node, ...props}) => <p style={{ margin: '0.5rem 0' }} {...props} />,
+                                        // Style strong/bold
+                                        strong: ({node, ...props}) => <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }} {...props} />,
+                                        // Style headers
+                                        h1: ({node, ...props}) => <h1 style={{ fontSize: '1.25rem', fontWeight: 700, margin: '0.75rem 0 0.5rem' }} {...props} />,
+                                        h2: ({node, ...props}) => <h2 style={{ fontSize: '1.1rem', fontWeight: 600, margin: '0.75rem 0 0.5rem' }} {...props} />,
+                                        h3: ({node, ...props}) => <h3 style={{ fontSize: '1rem', fontWeight: 600, margin: '0.5rem 0 0.25rem' }} {...props} />,
+                                    }}
+                                >
+                                    {seg.content}
+                                </ReactMarkdown>
                             </div>
                         );
                     }
@@ -2135,7 +2161,7 @@ export default function App() {
                                         className="btn-generate-plan"
                                     >
                                         <Play size={14} />
-                                        Execute Plan
+                                        Generate
                                     </button>
                                 )}
 
