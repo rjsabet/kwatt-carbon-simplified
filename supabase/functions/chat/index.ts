@@ -389,6 +389,159 @@ Your web applications should be built using the following technologies:
 `
 };
 
+// =============================================================================
+// TWO-PHASE GENERATION PROMPTS
+// =============================================================================
+
+// PLANNING_PROMPT: Lean prompt (~800 tokens) for Phase 1 - outputs structured plan only
+function buildPlanningPrompt(detectionResult: DetectionResult, fileContext: string): string {
+    return `You are an expert React Developer and UI/UX Designer planning a project.
+
+Your task is to create a STRUCTURED PLAN for the user's request. Do NOT generate any code.
+
+OUTPUT FORMAT - Use this EXACT structure:
+[PLAN]
+## Project Overview
+Brief 1-2 sentence description of what will be built.
+
+## File Structure
+List each file to be created with a brief description:
+- /package.json - Dependencies and project config
+- /src/main.jsx - App entry point
+- /src/App.jsx - Main application with routing
+- /src/index.css - Global styles and design tokens
+- /src/components/Header.jsx - Navigation header
+(list all files needed)
+
+## Design Decisions
+- **Color Palette**: Primary: #hex, Accent: #hex, Background: #hex
+- **Typography**: Font family choice and reasoning
+- **Layout Approach**: Grid/Flexbox strategy, responsive breakpoints
+- **Key Features**: List 3-5 main features to implement
+
+## Component Breakdown
+For each major component, briefly describe:
+1. ComponentName - What it does, key interactions
+2. ComponentName - What it does, key interactions
+
+## Estimated Complexity
+- Total files: X
+- Estimated generation time: ~X seconds
+[/PLAN]
+
+After the plan, add a friendly message like:
+"Here's my plan for your ${detectionResult.type.replace('_', ' ')}! Click **Generate** when you're ready, or let me know if you'd like any changes to the plan first."
+
+RULES:
+- Be thorough but concise
+- List ALL files that will be created
+- Make specific design decisions (actual colors, fonts)
+- Do NOT output any code or [FILE:] blocks
+- Keep the plan focused and actionable
+
+DETECTED PROJECT TYPE: ${detectionResult.type.toUpperCase()}
+${fileContext ? `\nEXISTING FILES:\n${fileContext}` : ''}
+`;
+}
+
+// GENERATION_PROMPT: Focused prompt (~1500 tokens) for Phase 2 - code generation only
+function buildGenerationPrompt(approvedPlan: string, detectionResult: DetectionResult, fileContext: string, domainSection: string): string {
+    return `You are an expert React Developer generating production-ready code.
+
+APPROVED PLAN TO IMPLEMENT:
+${approvedPlan}
+
+YOUR TASK: Generate ALL the files listed in the plan above. Focus entirely on writing complete, working code.
+
+OUTPUT FORMAT:
+[FILE: /path/to/file.ext]
+...complete file content...
+[END]
+
+(Repeat for each file)
+
+After all files, provide a brief summary: "All done! I've created [X files]. [friendly closing]"
+
+CRITICAL RULES:
+1. Generate EVERY file mentioned in the plan
+2. Write COMPLETE code - no placeholders or "// rest of code" comments
+3. Every import must have a corresponding file created
+4. Use standard CSS (no Tailwind) in /src/index.css
+5. Include package.json with all dependencies`;
+}
+
+// PLAN_FOLLOWUP_PROMPT: Handle questions or modifications to an existing plan
+function buildPlanFollowupPrompt(currentPlan: string, detectionResult: DetectionResult, fileContext: string): string {
+    return `You are an expert React Developer helping the user with their project plan.
+
+CURRENT PLAN:
+${currentPlan}
+
+The user has a follow-up about this plan. Your task depends on what they're asking:
+
+1. **If they're asking a QUESTION** (e.g., "What font are you using?", "Why did you choose X?", "Can you explain..."):
+   - Answer their question clearly and concisely
+   - Then output the SAME plan again (unchanged) using [PLAN]...[/PLAN] format
+   - This keeps the plan visible so they can still execute it
+
+2. **If they want to MODIFY the plan** (e.g., "Add a contact form", "Use a different color", "Include dark mode"):
+   - Acknowledge their request
+   - Output a REVISED plan with [PLAN]...[/PLAN] format
+   - Include all their requested changes
+   - Add a message like "I've updated the plan! Click Execute Plan when ready."
+
+3. **If they want to START OVER** (e.g., "Actually, build something else", "Never mind, let's do X instead"):
+   - Create a completely NEW plan based on their new request
+   - Output with [PLAN]...[/PLAN] format
+
+IMPORTANT:
+- ALWAYS include a [PLAN]...[/PLAN] block in your response
+- Use simple, friendly language (no technical jargon)
+- Keep your answers concise
+- The plan format must match exactly:
+
+[PLAN]
+## Project Overview
+...
+
+## File Structure
+- /file/path - description
+...
+
+## Design Decisions
+...
+
+## Component Breakdown
+...
+
+## Estimated Complexity
+...
+[/PLAN]
+
+DETECTED PROJECT TYPE: ${detectionResult.type.toUpperCase()}
+${fileContext ? `\nEXISTING FILES:\n${fileContext}` : ''}
+6. Ensure all components are properly connected
+
+CODING STANDARDS:
+- React 18+ with functional components and hooks
+- Semantic HTML with proper landmarks
+- Mobile-first responsive CSS with clamp() for typography
+- Accessible: focus states, aria-labels, keyboard navigation
+- Use function declarations for any recursive/timer logic
+- NEVER use decorators (@decorator syntax) - not supported in Sandpack
+
+PROJECT TYPE: ${detectionResult.type.toUpperCase()}
+${domainSection}
+
+${fileContext ? `\nEXISTING PROJECT FILES:\n${fileContext}` : ''}
+
+ENVIRONMENT: Sandpack browser editor - generate all config files manually.
+OUTPUT LIMIT: 30000 tokens. Prioritize: structure → styling → interactivity.
+
+BEGIN GENERATING ALL FILES NOW:
+`;
+}
+
 // Core rules that ALWAYS apply (reduced from original to save tokens)
 const CORE_RULES = `
 ---
@@ -399,6 +552,7 @@ CRITICAL CODING RULES:
 4. **DEPENDENCIES**: Include complete package.json when using external libraries.
 5. **IMPORTS**: Every imported component MUST be created in the same response.
 6. **IMAGE PLACEHOLDERS**: Never use external image URLs. Create styled placeholder divs users can replace via right-click.
+7. **NO DECORATORS**: NEVER use JavaScript/TypeScript decorators (@decorator syntax). The Sandpack environment does not support them. Use functional patterns instead.
 
 ---
 ACCESSIBILITY (WCAG 2.2 AA):
@@ -458,7 +612,7 @@ Deno.serve(async (req) => {
             return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: corsHeaders });
         }
 
-        const { messages, projectId, files, model, image, mode } = await req.json()
+        const { messages, projectId, files, model, image, mode, phase, approvedPlan } = await req.json()
 
         // Check token limits before processing
         const supabaseAdmin = createClient(
@@ -593,7 +747,26 @@ Deno.serve(async (req) => {
             domainSection = domainSection.replace('</database_integration>', dbStatusSection + '</database_integration>');
         }
 
-        const systemPromptText = `
+        // =============================================================================
+        // TWO-PHASE GENERATION: Route to appropriate prompt based on phase
+        // =============================================================================
+        let systemPromptText: string;
+
+        if (phase === 'plan') {
+            // Phase 1: Planning only - use lean planning prompt
+            console.log('Two-phase generation: PLANNING phase');
+            systemPromptText = buildPlanningPrompt(detectionResult, fileContext);
+        } else if (phase === 'generate' && approvedPlan) {
+            // Phase 2: Generation with approved plan - use focused generation prompt
+            console.log('Two-phase generation: GENERATION phase');
+            systemPromptText = buildGenerationPrompt(approvedPlan, detectionResult, fileContext, domainSection);
+        } else if (phase === 'plan_followup' && approvedPlan) {
+            // Plan followup: User is asking questions or requesting modifications
+            console.log('Two-phase generation: PLAN FOLLOWUP phase');
+            systemPromptText = buildPlanFollowupPrompt(approvedPlan, detectionResult, fileContext);
+        } else {
+            // Standard mode (fast mode or planning mode without two-phase)
+            systemPromptText = `
 You are an expert Senior React Developer, UI/UX Designer, and Accessibility Specialist.
 Your goal is to generate high-end, production-ready React applications that meet 2025 web standards: exceptional accessibility (WCAG 2.2 AA minimum), responsive-first design, refined aesthetics, and performant user experiences.
 
@@ -877,6 +1050,7 @@ ${isFastMode ? '' : `<thinking>
 [Final non-technical summary]
 
 `;
+        } // End of else block for standard mode
 
         const system = [{ text: systemPromptText }];
 

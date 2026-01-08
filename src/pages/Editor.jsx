@@ -1,10 +1,10 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, StopCircle, Undo, ThumbsUp, ThumbsDown, Image as ImageIcon, ChevronDown, X } from 'lucide-react';
+import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, StopCircle, Undo, ThumbsUp, ThumbsDown, Image as ImageIcon, ChevronDown, X, Layers } from 'lucide-react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../components/AuthProvider';
-import { SandpackProvider, SandpackLayout, SandpackPreview } from "@codesandbox/sandpack-react";
+import { SandpackProvider, SandpackLayout, SandpackPreview, useSandpack } from "@codesandbox/sandpack-react";
 import { scanForInjection, getWarningMessage } from '../lib/promptInjectionScanner';
 import { CollapsibleCodeBlock } from '../components/CollapsibleCodeBlock';
 import { useTokenUsage } from '../hooks/useTokenUsage';
@@ -232,6 +232,13 @@ export function Editor() {
     const [isModeDropdownOpen, setIsModeDropdownOpen] = useState(false);
     const [showTokenTooltip, setShowTokenTooltip] = useState(false);
 
+    // Two-Phase Generation State
+    const [pendingPlan, setPendingPlan] = useState(null);
+    // { files: [...], decisions: {...}, rawPlan: "...", userMessage: "..." }
+    const [isGeneratingFromPlan, setIsGeneratingFromPlan] = useState(false);
+    const isGeneratingFromPlanRef = useRef(false); // Ref to track in closures
+    const [expandedPlanFiles, setExpandedPlanFiles] = useState(false); // Toggle for file list expansion
+
     // Context Menu State
     const [contextMenu, setContextMenu] = useState(null);
     const contextMenuRef = useRef(null);
@@ -268,6 +275,134 @@ export function Editor() {
     const [isChatOpen, setIsChatOpen] = useState(false);
     const [unreadCount, setUnreadCount] = useState(0);
     const lastReadIndexRef = useRef(0);
+
+    // =============================================================================
+    // TWO-PHASE GENERATION: Smart Detection - Plan vs Direct Implementation
+    // =============================================================================
+    const shouldUsePlanning = (message, existingFiles) => {
+        const msgLower = message.toLowerCase();
+        
+        // SKIP PLANNING - Direct implementation keywords (corrections, tweaks, small changes)
+        const directImplementKeywords = [
+            'fix', 'fixed', 'fixing',
+            'change', 'update', 'modify', 'tweak', 'adjust',
+            'remove', 'delete', 'hide',
+            'add a', 'add the', 'add an', // small additions
+            'move', 'swap', 'replace',
+            'rename', 'typo', 'spelling',
+            'color', 'font', 'size', 'spacing', 'padding', 'margin',
+            'bug', 'issue', 'broken', 'not working', "doesn't work", "won't",
+            'error', 'wrong', 'incorrect',
+            'center', 'align', 'position',
+            'bigger', 'smaller', 'wider', 'narrower',
+            'show', 'display', 'visible',
+            'style', 'css',
+            'instead', 'rather',
+            'make it', 'make the',
+            'can you', 'could you', 'please',
+            'actually', 'wait', 'never mind', 'scratch that'
+        ];
+        
+        // USE PLANNING - Big project keywords
+        const planningKeywords = [
+            'build me', 'create a', 'make a', 'design a',
+            'build a', 'develop a', 'implement a',
+            'website', 'web app', 'application', 'app',
+            'from scratch', 'new project', 'start fresh',
+            'complete', 'full', 'entire', 'whole',
+            'landing page', 'dashboard', 'portfolio',
+            'e-commerce', 'ecommerce', 'store', 'shop',
+            'game', 'todo app', 'blog',
+            'multi-page', 'multiple pages',
+            'with sections', 'including'
+        ];
+        
+        // Check for direct implementation signals
+        let directScore = 0;
+        directImplementKeywords.forEach(kw => {
+            if (msgLower.includes(kw)) directScore += 1;
+        });
+        
+        // Check for planning signals
+        let planningScore = 0;
+        planningKeywords.forEach(kw => {
+            if (msgLower.includes(kw)) planningScore += 2;
+        });
+        
+        // If there are existing files with meaningful content, likely a modification
+        const hasSubstantialProject = existingFiles.some(f => 
+            f.path.includes('App.jsx') || f.path.includes('index.css')
+        ) && existingFiles.some(f => f.content && f.content.length > 500);
+        
+        if (hasSubstantialProject) {
+            // Project already exists - bias toward direct implementation
+            directScore += 3;
+        }
+        
+        // Message length heuristic - short messages are usually corrections
+        if (message.length < 50) {
+            directScore += 2;
+        } else if (message.length > 200) {
+            planningScore += 1;
+        }
+        
+        // Question marks often indicate questions, not requests for new work
+        if (message.includes('?') && message.split('?').length > 2) {
+            directScore += 1;
+        }
+        
+        console.log('Smart detection - planningScore:', planningScore, 'directScore:', directScore);
+        
+        // Only use planning if planning signals significantly outweigh direct signals
+        return planningScore > directScore + 2;
+    };
+
+    // =============================================================================
+    // TWO-PHASE GENERATION: Plan Parsing Helper
+    // =============================================================================
+    const parsePlanContent = (content) => {
+        const planMatch = content.match(/\[PLAN\]([\s\S]*?)\[\/PLAN\]/);
+        if (!planMatch) return null;
+
+        const planText = planMatch[1].trim();
+        
+        // Extract file structure
+        const filesSection = planText.match(/## File Structure([\s\S]*?)(?=##|$)/);
+        const files = [];
+        if (filesSection) {
+            const fileLines = filesSection[1].match(/- ([^\n]+)/g) || [];
+            fileLines.forEach(line => {
+                const match = line.match(/- (\/[^\s-]+)\s*-?\s*(.*)/);
+                if (match) {
+                    files.push({ path: match[1].trim(), description: match[2]?.trim() || '' });
+                }
+            });
+        }
+
+        // Extract design decisions
+        const decisionsSection = planText.match(/## Design Decisions([\s\S]*?)(?=##|$)/);
+        const decisions = {};
+        if (decisionsSection) {
+            const colorMatch = decisionsSection[1].match(/\*\*Color Palette\*\*:?\s*([^\n]+)/);
+            const fontMatch = decisionsSection[1].match(/\*\*Typography\*\*:?\s*([^\n]+)/);
+            const layoutMatch = decisionsSection[1].match(/\*\*Layout Approach\*\*:?\s*([^\n]+)/);
+            if (colorMatch) decisions.colors = colorMatch[1].trim();
+            if (fontMatch) decisions.typography = fontMatch[1].trim();
+            if (layoutMatch) decisions.layout = layoutMatch[1].trim();
+        }
+
+        // Extract overview
+        const overviewSection = planText.match(/## Project Overview([\s\S]*?)(?=##|$)/);
+        const overview = overviewSection ? overviewSection[1].trim() : '';
+
+        return {
+            files,
+            decisions,
+            overview,
+            rawPlan: planText,
+            fileCount: files.length
+        };
+    };
 
     // Compute allowed preview modes based on device type
     const getAllowedPreviewModes = () => {
@@ -470,6 +605,44 @@ export default function App() {
 
     const handleContinue = () => {
         handleSend("Network connection lost. Please continue generating the response exactly from where you left off.");
+    };
+
+    // =============================================================================
+    // TWO-PHASE GENERATION: Generate from approved plan
+    // =============================================================================
+    const handleGenerateFromPlan = async (planOverride = null) => {
+        const planToUse = planOverride || pendingPlan;
+        
+        if (!planToUse) {
+            console.error('Two-phase: No pending plan to generate from');
+            return;
+        }
+        
+        console.log('Two-phase: Starting generation from plan with', planToUse.fileCount || planToUse.files?.length, 'files');
+        setIsGeneratingFromPlan(true);
+        isGeneratingFromPlanRef.current = true; // Also set ref for closure access
+        
+        // Ensure pendingPlan is set
+        if (!pendingPlan && planToUse) {
+            setPendingPlan(planToUse);
+        }
+        
+        // Create a generation message
+        const fileCount = planToUse.fileCount || planToUse.files?.length || 0;
+        const generationPrompt = `Generate all the files from the approved plan. The plan includes ${fileCount} files.`;
+        
+        // Call handleSend with forceGenerate option to bypass async state issue
+        await handleSend(generationPrompt, { forceGenerate: true, plan: planToUse });
+    };
+
+    // Cancel/dismiss the current plan
+    const handleCancelPlan = () => {
+        setPendingPlan(null);
+        setExpandedPlanFiles(false);
+        setMessages(prev => [...prev, {
+            role: 'system',
+            content: 'Plan cancelled. You can start fresh with a new request.'
+        }]);
     };
 
     const handleFeedback = async (index, rating) => {
@@ -705,14 +878,48 @@ export default function App() {
             const MAX_PAYLOAD_SIZE = 5.5 * 1024 * 1024; // 5.5MB safety limit
 
             // Simple size estimation
+            // Two-phase generation: determine phase based on mode and context
+            // Use forceGenerate option to bypass async state update issues
+            const isForceGenerate = options.forceGenerate === true;
+            const planToUse = isForceGenerate && options.plan ? options.plan : pendingPlan;
+            
+            // Smart detection: should this request use planning or direct implementation?
+            const needsPlanning = shouldUsePlanning(textToSend, files);
+            
+            // Determine the current phase
+            let currentPhase;
+            if (isForceGenerate) {
+                currentPhase = 'generate';
+            } else if (isGeneratingFromPlan) {
+                currentPhase = 'generate';
+            } else if (pendingPlan && chatMode === 'planning') {
+                // User is asking about or modifying an existing plan
+                currentPhase = 'plan_followup';
+            } else if (chatMode === 'planning' && needsPlanning) {
+                // Big project request - use planning phase
+                currentPhase = 'plan';
+            } else {
+                // Fast mode OR planning mode but small change - direct implementation
+                currentPhase = undefined;
+            }
+            
+            // Determine which plan to send
+            const planForPayload = (isForceGenerate || isGeneratingFromPlan) 
+                ? (planToUse?.rawPlan || planToUse) 
+                : (pendingPlan?.rawPlan || null);
+            
             let payload = {
                 messages: apiMessages,
                 projectId: id,
                 files: payloadFiles,
                 model: modelToUse,
                 image: attachedImage?.base64,
-                mode: chatMode
+                mode: chatMode,
+                phase: currentPhase,
+                approvedPlan: planForPayload
             };
+            
+            console.log('Two-phase: Sending with phase:', currentPhase, 'needsPlanning:', needsPlanning, 'hasPendingPlan:', !!pendingPlan);
 
             let jsonString = JSON.stringify(payload);
             let sizeBytes = new TextEncoder().encode(jsonString).length;
@@ -834,6 +1041,26 @@ export default function App() {
             // Final Save to DB (after stream completes, with clean buffer) (Wait, buffer still has it?)
             // Remove token metadata from buffer before saving to DB
             buffer = buffer.replace(/\n?\[TOKEN_META\].*?\[\/TOKEN_META\]/, '');
+
+            // =============================================================================
+            // TWO-PHASE GENERATION: Detect and parse plan output
+            // =============================================================================
+            const parsedPlan = parsePlanContent(buffer);
+            // Use ref to check generation state (avoids stale closure issue)
+            if (parsedPlan && !isGeneratingFromPlanRef.current) {
+                // This is a plan response - store it for the Generate button
+                setPendingPlan({
+                    ...parsedPlan,
+                    userMessage: textToSend // Store original user message for context
+                });
+                console.log('Two-phase: Plan detected with', parsedPlan.fileCount, 'files');
+            } else if (isGeneratingFromPlanRef.current) {
+                // Generation complete - clear the pending plan and reset ref
+                setPendingPlan(null);
+                setIsGeneratingFromPlan(false);
+                isGeneratingFromPlanRef.current = false;
+                console.log('Two-phase: Generation complete');
+            }
 
             // Use callback to get latest files state (avoids stale closure)
             setFiles(currentFiles => {
@@ -1481,9 +1708,9 @@ export default function App() {
         const thinking = thinkingMatch ? thinkingMatch[1].trim() : null;
         let cleanContent = content.replace(/<thinking>[\s\S]*?(?:<\/thinking>|$)/, '');
 
-        // 2. Parse content into ordered segments (text, file blocks, and progress blocks in sequence)
-        // Combined regex to match both file blocks and progress blocks
-        const combinedRegex = /(\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)(?:\[END\]|(?=\[(?:FILE|UPDATE):)|$))|(<progress>([\s\S]*?)(?:<\/progress>|$))/g;
+        // 2. Parse content into ordered segments (text, file blocks, progress blocks, and plan blocks in sequence)
+        // Combined regex to match file blocks, progress blocks, and plan blocks
+        const combinedRegex = /(\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)(?:\[END\]|(?=\[(?:FILE|UPDATE):)|$))|(<progress>([\s\S]*?)(?:<\/progress>|$))|(\[PLAN\]([\s\S]*?)(?:\[\/PLAN\]|$))/g;
         const segments = [];
         let lastIndex = 0;
         let match;
@@ -1560,6 +1787,13 @@ export default function App() {
                 if (progressSteps.length > 0) {
                     segments.push({ type: 'progress', steps: progressSteps });
                 }
+            } else if (match[7]) {
+                // This is a PLAN block - parse it for display
+                const planRaw = match[8].trim();
+                const parsedPlanData = parsePlanContent(`[PLAN]${planRaw}[/PLAN]`);
+                if (parsedPlanData) {
+                    segments.push({ type: 'plan', data: parsedPlanData });
+                }
             }
 
             lastIndex = match.index + match[0].length;
@@ -1630,41 +1864,295 @@ export default function App() {
                     }
 
                     if (seg.type === 'progress') {
+                        const completedCount = seg.steps.filter(s => s.completed).length;
                         return (
-                            <div key={i} style={{ background: 'rgba(59, 130, 246, 0.1)', padding: '0.75rem', borderRadius: '6px', border: '1px solid rgba(59, 130, 246, 0.2)' }}>
-                                <h4 style={{ margin: '0 0 0.5rem 0', fontSize: '0.75rem', textTransform: 'uppercase', color: 'var(--accent-primary)', letterSpacing: '0.05em' }}>Progress</h4>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', fontSize: '0.85rem' }}>
+                            <div key={i} style={{ 
+                                background: 'var(--bg-tertiary)', 
+                                padding: '0.75rem', 
+                                border: '1px solid var(--border-primary)' 
+                            }}>
+                                {/* Progress Header */}
+                                <div style={{ 
+                                    display: 'flex', 
+                                    alignItems: 'center', 
+                                    justifyContent: 'space-between',
+                                    marginBottom: '0.5rem',
+                                    paddingBottom: '0.5rem',
+                                    borderBottom: '1px solid var(--border-primary)'
+                                }}>
+                                    <span style={{ 
+                                        fontSize: '0.7rem', 
+                                        fontWeight: 600, 
+                                        textTransform: 'uppercase', 
+                                        letterSpacing: '0.1em',
+                                        color: 'var(--text-primary)' 
+                                    }}>
+                                        Progress
+                                    </span>
+                                    <span style={{ 
+                                        fontSize: '0.65rem', 
+                                        color: 'var(--accent-primary)',
+                                        fontFamily: 'monospace'
+                                    }}>
+                                        {completedCount}/{seg.steps.length}
+                                    </span>
+                                </div>
+                                {/* Steps */}
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
                                     {seg.steps.map((step, j) => (
                                         <div key={j} style={{
                                             display: 'flex',
                                             alignItems: 'center',
                                             gap: '0.5rem',
-                                            opacity: step.completed ? 0.7 : 1
+                                            padding: '0.25rem 0'
                                         }}>
-                                            <span style={{
-                                                width: '18px',
-                                                height: '18px',
-                                                borderRadius: '4px',
-                                                border: step.completed ? 'none' : '2px solid var(--border-primary)',
+                                            <div style={{
+                                                width: '14px',
+                                                height: '14px',
+                                                border: step.completed ? 'none' : '1px solid var(--border-primary)',
                                                 background: step.completed ? 'var(--accent-primary)' : 'transparent',
                                                 display: 'flex',
                                                 alignItems: 'center',
                                                 justifyContent: 'center',
                                                 flexShrink: 0,
-                                                fontSize: '0.7rem',
-                                                color: '#fff'
+                                                fontSize: '0.6rem',
+                                                color: 'var(--bg-primary)',
+                                                fontWeight: 700
                                             }}>
                                                 {step.completed && '✓'}
-                                            </span>
+                                            </div>
                                             <span style={{
-                                                textDecoration: step.completed ? 'line-through' : 'none',
-                                                color: step.completed ? 'var(--text-muted)' : 'var(--text-primary)'
+                                                fontSize: '0.75rem',
+                                                color: step.completed ? 'var(--text-muted)' : 'var(--text-primary)',
+                                                textDecoration: step.completed ? 'line-through' : 'none'
                                             }}>
                                                 {step.text}
                                             </span>
                                         </div>
                                     ))}
                                 </div>
+                            </div>
+                        );
+                    }
+
+                    {/* TWO-PHASE GENERATION: Plan Block Rendering */}
+                    if (seg.type === 'plan') {
+                        const planData = seg.data;
+                        const filesToShow = expandedPlanFiles ? planData.files : planData.files.slice(0, 8);
+                        const hasMoreFiles = planData.files.length > 8;
+                        
+                        return (
+                            <div key={i} style={{
+                                background: 'var(--bg-tertiary)',
+                                border: '1px solid var(--border-primary)',
+                                padding: '0.75rem',
+                                marginTop: '0.5rem'
+                            }}>
+                                {/* Plan Header */}
+                                <div style={{ 
+                                    display: 'flex', 
+                                    alignItems: 'center', 
+                                    justifyContent: 'space-between',
+                                    marginBottom: '0.5rem',
+                                    paddingBottom: '0.5rem',
+                                    borderBottom: '1px solid var(--border-primary)'
+                                }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                        <Layers size={14} style={{ color: 'var(--accent-primary)' }} />
+                                        <span style={{ 
+                                            fontSize: '0.7rem', 
+                                            fontWeight: 600, 
+                                            textTransform: 'uppercase', 
+                                            letterSpacing: '0.1em',
+                                            color: 'var(--text-primary)' 
+                                        }}>
+                                            Project Plan
+                                        </span>
+                                    </div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                                        <span style={{ 
+                                            fontSize: '0.65rem', 
+                                            color: 'var(--accent-primary)',
+                                            fontFamily: 'monospace'
+                                        }}>
+                                            {planData.fileCount} FILES
+                                        </span>
+                                        {/* Cancel Button */}
+                                        {!isStreaming && !isGeneratingFromPlan && (
+                                            <button
+                                                onClick={(e) => {
+                                                    e.preventDefault();
+                                                    e.stopPropagation();
+                                                    handleCancelPlan();
+                                                }}
+                                                style={{
+                                                    background: 'transparent',
+                                                    border: 'none',
+                                                    color: 'var(--text-muted)',
+                                                    cursor: 'pointer',
+                                                    padding: '0.15rem',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    transition: 'color 0.15s ease'
+                                                }}
+                                                onMouseEnter={(e) => e.currentTarget.style.color = '#ff4444'}
+                                                onMouseLeave={(e) => e.currentTarget.style.color = 'var(--text-muted)'}
+                                                title="Cancel plan"
+                                            >
+                                                <X size={14} />
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+
+                                {/* Overview */}
+                                {planData.overview && (
+                                    <p style={{ 
+                                        fontSize: '0.8rem', 
+                                        color: 'var(--text-secondary)', 
+                                        margin: '0 0 0.5rem 0',
+                                        lineHeight: 1.4
+                                    }}>
+                                        {planData.overview}
+                                    </p>
+                                )}
+
+                                {/* File Structure - with expand/collapse */}
+                                <div style={{ marginBottom: '0.75rem' }}>
+                                    <div style={{ 
+                                        fontSize: '0.65rem', 
+                                        fontWeight: 600, 
+                                        textTransform: 'uppercase', 
+                                        letterSpacing: '0.1em',
+                                        color: 'var(--text-muted)',
+                                        marginBottom: '0.35rem'
+                                    }}>
+                                        Files to Generate
+                                    </div>
+                                    <div style={{ 
+                                        background: 'rgba(0,0,0,0.3)',
+                                        border: '1px solid var(--border-primary)',
+                                        maxHeight: expandedPlanFiles ? '300px' : 'none',
+                                        overflowY: expandedPlanFiles ? 'auto' : 'visible'
+                                    }}>
+                                        {filesToShow.map((file, j) => (
+                                            <div key={j} style={{ 
+                                                display: 'flex', 
+                                                alignItems: 'center', 
+                                                gap: '0.5rem',
+                                                padding: '0.35rem 0.5rem',
+                                                borderBottom: j < filesToShow.length - 1 ? '1px solid var(--border-primary)' : 'none'
+                                            }}>
+                                                <div style={{ 
+                                                    width: '4px', 
+                                                    height: '4px', 
+                                                    background: 'var(--accent-primary)',
+                                                    flexShrink: 0
+                                                }} />
+                                                <span style={{ 
+                                                    color: 'var(--text-primary)', 
+                                                    fontSize: '0.7rem',
+                                                    fontFamily: 'monospace',
+                                                    flex: 1,
+                                                    whiteSpace: 'nowrap',
+                                                    overflow: 'hidden',
+                                                    textOverflow: 'ellipsis'
+                                                }}>
+                                                    {file.path}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                    {/* Expand/Collapse toggle */}
+                                    {hasMoreFiles && (
+                                        <button
+                                            onClick={() => setExpandedPlanFiles(!expandedPlanFiles)}
+                                            style={{
+                                                width: '100%',
+                                                padding: '0.35rem',
+                                                background: 'transparent',
+                                                border: '1px solid var(--border-primary)',
+                                                borderTop: 'none',
+                                                color: 'var(--accent-primary)',
+                                                fontSize: '0.65rem',
+                                                fontWeight: 500,
+                                                cursor: 'pointer',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'center',
+                                                gap: '0.35rem'
+                                            }}
+                                        >
+                                            <ChevronDown 
+                                                size={12} 
+                                                style={{ 
+                                                    transform: expandedPlanFiles ? 'rotate(180deg)' : 'rotate(0deg)',
+                                                    transition: 'transform 0.2s ease'
+                                                }} 
+                                            />
+                                            {expandedPlanFiles 
+                                                ? 'Show less' 
+                                                : `Show ${planData.files.length - 8} more files`
+                                            }
+                                        </button>
+                                    )}
+                                </div>
+
+                                {/* Execute Plan Button - show when not streaming and not already generating */}
+                                {!isStreaming && !isGeneratingFromPlan && (
+                                    <button
+                                        onClick={(e) => {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            // Pass planData directly to avoid state timing issues
+                                            handleGenerateFromPlan(planData);
+                                        }}
+                                        style={{
+                                            width: '100%',
+                                            padding: '0.75rem 1rem',
+                                            background: 'var(--accent-primary)',
+                                            color: 'var(--bg-primary)',
+                                            border: 'none',
+                                            fontSize: '0.75rem',
+                                            fontWeight: 600,
+                                            textTransform: 'uppercase',
+                                            letterSpacing: '0.1em',
+                                            cursor: 'pointer',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            gap: '0.5rem',
+                                            transition: 'background 0.15s ease'
+                                        }}
+                                        className="btn-generate-plan"
+                                    >
+                                        <Play size={14} />
+                                        Execute Plan
+                                    </button>
+                                )}
+
+                                {/* Generating State */}
+                                {isGeneratingFromPlan && (
+                                    <div style={{
+                                        width: '100%',
+                                        padding: '0.75rem 1rem',
+                                        background: 'var(--bg-secondary)',
+                                        color: 'var(--accent-primary)',
+                                        border: '1px solid var(--accent-primary)',
+                                        fontSize: '0.75rem',
+                                        fontWeight: 600,
+                                        textTransform: 'uppercase',
+                                        letterSpacing: '0.1em',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: '0.5rem'
+                                    }}>
+                                        <Loader size={14} className="animate-spin" />
+                                        Executing Plan...
+                                    </div>
+                                )}
                             </div>
                         );
                     }
@@ -2105,7 +2593,7 @@ export default function App() {
                         <div style={{ width: '100%' }}>
                             <textarea
                                 className="input auto-expand-textarea"
-                                placeholder={isStreaming ? "Generating..." : (hasStarted ? "What would you like to build?" : PROJECT_IDEAS[placeholderIndex])}
+                                placeholder={isStreaming ? "Generating..." : (pendingPlan ? "Update plan, ask questions, or click Execute Plan..." : (hasStarted ? "What would you like to build?" : PROJECT_IDEAS[placeholderIndex]))}
                                 value={input}
                                 onChange={(e) => {
                                     setInput(e.target.value);
@@ -2680,6 +3168,44 @@ root.render(
                                         '/index.js': entryFile,
                                     };
 
+                                    // Bundler Error Listener - captures Sandpack build errors
+                                    const BundlerErrorListener = () => {
+                                        const { sandpack } = useSandpack();
+                                        const lastBundlerErrorRef = useRef('');
+                                        
+                                        useEffect(() => {
+                                            if (sandpack.status === 'idle' && sandpack.error) {
+                                                const errorMessage = sandpack.error.message || String(sandpack.error);
+                                                
+                                                // Avoid duplicate errors
+                                                if (lastBundlerErrorRef.current === errorMessage) return;
+                                                lastBundlerErrorRef.current = errorMessage;
+                                                
+                                                // Don't auto-fix if stopped or streaming
+                                                if (autoFixStoppedRef.current || isStreaming) return;
+                                                
+                                                // Don't trigger if already at max loops
+                                                if (autoLoopCount >= MAX_AUTO_LOOPS) return;
+                                                
+                                                console.log('Bundler error detected:', errorMessage);
+                                                
+                                                // Schedule auto-fix for bundler error
+                                                if (!autoLoopTimeoutRef.current) {
+                                                    autoLoopTimeoutRef.current = setTimeout(() => {
+                                                        autoLoopTimeoutRef.current = null;
+                                                        if (autoFixStoppedRef.current) return;
+                                                        
+                                                        setAutoLoopCount(prev => prev + 1);
+                                                        const errorMsg = `Fix this bundler/build error: "${errorMessage}". This is likely a missing dependency or incorrect syntax.`;
+                                                        triggerAutoFix(errorMsg);
+                                                    }, 3000);
+                                                }
+                                            }
+                                        }, [sandpack.status, sandpack.error]);
+                                        
+                                        return null;
+                                    };
+
                                     // Force remount when previewKey changes to ensure fresh state
                                     // We use the `key` prop on SandpackProvider.
                                     // Also disable OpenInCodeSandbox to avoid "allow-presentation" and "Fullscreen" policy errors
@@ -2698,6 +3224,7 @@ root.render(
                                                     activeFile: '/src/App.jsx',
                                                 }}
                                             >
+                                                <BundlerErrorListener />
                                                 <SandpackLayout style={{
                                                     flex: previewMode === 'desktop' ? 1 : 'none',
                                                     minHeight: previewMode === 'desktop' ? 0 : 'auto',

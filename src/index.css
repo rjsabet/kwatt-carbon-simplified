@@ -427,3 +427,26 @@ pre[class*="language-"] {
   border-top-color: transparent;
   border-bottom-color: var(--border-primary);
 }
+
+/* =============================================================================
+   TWO-PHASE GENERATION: Plan Card Styles
+   ============================================================================= */
+
+/* Generate button hover state */
+.btn-generate-plan:hover {
+  background: var(--accent-secondary) !important;
+}
+
+.btn-generate-plan:active {
+  transform: scale(0.98);
+}
+
+/* Spin animation for loader */
+.animate-spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
