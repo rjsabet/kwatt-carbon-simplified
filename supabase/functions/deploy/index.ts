@@ -27,6 +27,7 @@ import {
     GetChangeCommand,
     DeleteHostedZoneCommand,
     ListResourceRecordSetsCommand,
+    ListHostedZonesByNameCommand,
 } from 'npm:@aws-sdk/client-route-53'
 import {
     ACMClient,
@@ -98,6 +99,65 @@ Deno.serve(async (req) => {
         const cloudfront = new CloudFrontClient({ region, credentials })
         const route53 = new Route53Client({ region, credentials })
         const acm = new ACMClient({ region: 'us-east-1', credentials }) // Certificates must be in us-east-1 for CloudFront
+
+        // Get rate limit status action
+        if (action === 'get_rate_limit_status') {
+            const supabaseAdmin = createClient(
+                Deno.env.get('SUPABASE_URL') ?? '',
+                Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+            );
+
+            // Get subscription and plan limits
+            const { data: subscription } = await supabaseAdmin
+                .from('subscriptions')
+                .select('plan')
+                .eq('user_id', user.id)
+                .single();
+
+            const { data: planLimits } = await supabaseAdmin
+                .from('plan_limits')
+                .select('daily_deploy_limit')
+                .eq('plan', subscription?.plan || 'preview')
+                .single();
+
+            // Get daily deployment count
+            const { data: dailyCount } = await supabaseAdmin
+                .rpc('get_daily_deployment_count', { p_user_id: user.id });
+
+            // Get hourly deployment count
+            const { data: hourlyCount } = await supabaseAdmin
+                .rpc('get_hourly_deployment_count', { p_user_id: user.id });
+
+            // Check if locked out (3+ deploys in last hour)
+            const isLockedOut = hourlyCount >= 3;
+            const lockoutEndsAt = isLockedOut
+                ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+                : null;
+
+            // Calculate midnight EDT for reset time
+            const now = new Date();
+            // Get tomorrow's date at midnight EDT (UTC-5 or UTC-4 depending on DST)
+            const edtOffset = -5 * 60; // EDT is UTC-5 (we'll use standard time for simplicity)
+            const utcMidnight = new Date(now);
+            utcMidnight.setUTCHours(24 + 5, 0, 0, 0); // Midnight EDT = 5 AM UTC next day
+            // If we're past midnight EDT today, set to tomorrow
+            if (now.getTime() > utcMidnight.getTime() - 24 * 60 * 60 * 1000) {
+                utcMidnight.setUTCDate(utcMidnight.getUTCDate());
+            }
+
+            return new Response(JSON.stringify({
+                success: true,
+                plan: subscription?.plan || 'preview',
+                dailyLimit: planLimits?.daily_deploy_limit || 0,
+                dailyUsed: dailyCount || 0,
+                dailyRemaining: Math.max(0, (planLimits?.daily_deploy_limit || 0) - (dailyCount || 0)),
+                hourlyUsed: hourlyCount || 0,
+                hourlyLimit: 3,
+                isLockedOut,
+                lockoutEndsAt,
+                resetAt: utcMidnight.toISOString() // Midnight EDT
+            }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+        }
 
         if (action === 'init_hosting') {
             const { domain: rawDomain, plan, files } = body;
@@ -432,15 +492,45 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                 console.warn('GitHub PAT or REPO not configured - skipping GitHub Actions trigger');
             }
 
-            // K. Create Hosted Zone
-            // Note: In real world, check if exists first.
-            const callerRef = crypto.randomUUID();
-            const zoneRes = await route53.send(new CreateHostedZoneCommand({
-                Name: domain,
-                CallerReference: callerRef
+            // K. Check for existing Hosted Zone before creating a new one
+            let hostedZoneId: string | undefined;
+            let nameServers: string[] = [];
+
+            // First, check if a hosted zone already exists for this domain
+            const existingZones = await route53.send(new ListHostedZonesByNameCommand({
+                DNSName: domain,
+                MaxItems: 1
             }));
-            const hostedZoneId = zoneRes.HostedZone?.Id;
-            const nameServers = zoneRes.DelegationSet?.NameServers || [];
+
+            const existingZone = existingZones.HostedZones?.find(
+                (zone) => zone.Name === `${domain}.` || zone.Name === domain
+            );
+
+            if (existingZone) {
+                // Reuse existing hosted zone
+                console.log(`Found existing hosted zone for ${domain}: ${existingZone.Id}`);
+                hostedZoneId = existingZone.Id;
+
+                // Get nameservers from the existing zone
+                const zoneDetails = await route53.send(new ListResourceRecordSetsCommand({
+                    HostedZoneId: hostedZoneId,
+                    MaxItems: 10
+                }));
+
+                // NS records contain nameservers
+                const nsRecord = zoneDetails.ResourceRecordSets?.find(r => r.Type === 'NS');
+                nameServers = nsRecord?.ResourceRecords?.map(r => r.Value || '') || [];
+            } else {
+                // Create new hosted zone
+                console.log(`Creating new hosted zone for ${domain}`);
+                const callerRef = crypto.randomUUID();
+                const zoneRes = await route53.send(new CreateHostedZoneCommand({
+                    Name: domain,
+                    CallerReference: callerRef
+                }));
+                hostedZoneId = zoneRes.HostedZone?.Id;
+                nameServers = zoneRes.DelegationSet?.NameServers || [];
+            }
 
             // D. Request ACM Certificate
             const certRes = await acm.send(new RequestCertificateCommand({
@@ -567,7 +657,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
             const { data: project } = await supabase.from('projects').select('*').eq('id', projectId).single();
             const { bucketName, certificateArn, hostedZoneId } = project.aws_resources;
 
-            // Create CloudFront Distribution
+            // Create CloudFront Distribution with SPA routing support
             const distributionCommand = new CreateDistributionCommand({
                 DistributionConfig: {
                     CallerReference: crypto.randomUUID(),
@@ -596,6 +686,24 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                         MinimumProtocolVersion: 'TLSv1.2_2021'
                     },
                     CacheBehaviors: { Quantity: 0 },
+                    // SPA Routing: Return index.html for 403/404 errors so React Router can handle client-side routes
+                    CustomErrorResponses: {
+                        Quantity: 2,
+                        Items: [
+                            {
+                                ErrorCode: 403,
+                                ResponseCode: 200,
+                                ResponsePagePath: '/index.html',
+                                ErrorCachingMinTTL: 10
+                            },
+                            {
+                                ErrorCode: 404,
+                                ResponseCode: 200,
+                                ResponsePagePath: '/index.html',
+                                ErrorCachingMinTTL: 10
+                            }
+                        ]
+                    }
                 }
             })
 

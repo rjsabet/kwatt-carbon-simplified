@@ -271,8 +271,26 @@ export function Dashboard() {
                         >
                             {/* Header: Icon + Actions */}
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                                <div style={{ padding: '0.5rem', background: 'var(--bg-tertiary)', border: '1px solid var(--border-primary)' }}>
-                                    {getTypeIcon(project.type)}
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                    <div style={{ padding: '0.5rem', background: 'var(--bg-tertiary)', border: '1px solid var(--border-primary)' }}>
+                                        {getTypeIcon(project.type)}
+                                    </div>
+                                    {/* Database connected indicator */}
+                                    {project.supabase_connected_at && (
+                                        <div
+                                            style={{
+                                                padding: '0.5rem',
+                                                background: 'rgba(34, 197, 94, 0.1)',
+                                                border: '1px solid rgba(34, 197, 94, 0.3)',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '0.25rem'
+                                            }}
+                                            title="Database connected"
+                                        >
+                                            <Database size={16} style={{ color: '#22c55e' }} />
+                                        </div>
+                                    )}
                                 </div>
 
                                 {/* Actions & Status Row */}

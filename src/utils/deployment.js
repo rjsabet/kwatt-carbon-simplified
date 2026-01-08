@@ -183,3 +183,17 @@ export const getDeploymentStats = async (projectId) => {
     if (error) throw error;
     return data;
 };
+
+/**
+ * Get rate limit status for the current user
+ */
+export const getRateLimitStatus = async () => {
+    const { data, error } = await supabase.functions.invoke('deploy', {
+        body: {
+            action: 'get_rate_limit_status'
+        }
+    });
+
+    if (error) throw error;
+    return data;
+};

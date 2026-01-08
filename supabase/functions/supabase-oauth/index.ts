@@ -76,6 +76,8 @@ Deno.serve(async (req) => {
 
             const { data: { user } } = await supabase.auth.getUser()
             const projectId = url.searchParams.get('project_id')
+            // Capture origin URL to redirect back to the correct environment
+            const originUrl = url.searchParams.get('origin') || siteUrl
 
             if (!projectId) {
                 throw new Error('project_id is required')
@@ -84,11 +86,12 @@ Deno.serve(async (req) => {
             // Generate state token for CSRF protection
             const state = generateState()
 
-            // Store state in database for validation
+            // Store state in database for validation (including origin for callback redirect)
             await supabaseAdmin.from('supabase_oauth_states').insert({
                 user_id: user!.id,
                 project_id: projectId,
                 state: state,
+                origin_url: originUrl,
                 created_at: new Date().toISOString()
             })
 
@@ -114,14 +117,14 @@ Deno.serve(async (req) => {
             const error = url.searchParams.get('error')
             const errorDescription = url.searchParams.get('error_description')
 
-            // Handle OAuth errors
+            // Handle OAuth errors (use siteUrl as fallback since we don't have state record yet)
             if (error) {
                 const errorMsg = encodeURIComponent(errorDescription || error)
-                return Response.redirect(`${siteUrl}/editor?db_oauth_error=${errorMsg}`, 302)
+                return Response.redirect(`${siteUrl}/?db_oauth_error=${errorMsg}`, 302)
             }
 
             if (!code || !state) {
-                return Response.redirect(`${siteUrl}/editor?db_oauth_error=Missing%20code%20or%20state`, 302)
+                return Response.redirect(`${siteUrl}/?db_oauth_error=Missing%20code%20or%20state`, 302)
             }
 
             // Validate state token
@@ -132,14 +135,17 @@ Deno.serve(async (req) => {
                 .single()
 
             if (stateError || !stateRecord) {
-                return Response.redirect(`${siteUrl}/editor?db_oauth_error=Invalid%20or%20expired%20state`, 302)
+                return Response.redirect(`${siteUrl}/?db_oauth_error=Invalid%20or%20expired%20state`, 302)
             }
+
+            // Use the stored origin URL, or fall back to siteUrl
+            const redirectBase = stateRecord.origin_url || siteUrl
 
             // Check if state is not too old (1 hour expiry)
             const stateAge = Date.now() - new Date(stateRecord.created_at).getTime()
             if (stateAge > 3600000) {
                 await supabaseAdmin.from('supabase_oauth_states').delete().eq('id', stateRecord.id)
-                return Response.redirect(`${siteUrl}/editor?db_oauth_error=State%20token%20expired`, 302)
+                return Response.redirect(`${redirectBase}/?db_oauth_error=State%20token%20expired`, 302)
             }
 
             // Exchange code for tokens
@@ -161,7 +167,7 @@ Deno.serve(async (req) => {
                 if (!tokenResponse.ok) {
                     const errorData = await tokenResponse.text()
                     console.error('Token exchange failed:', errorData)
-                    return Response.redirect(`${siteUrl}/editor?db_oauth_error=Token%20exchange%20failed`, 302)
+                    return Response.redirect(`${redirectBase}/?db_oauth_error=Token%20exchange%20failed`, 302)
                 }
 
                 const tokens = await tokenResponse.json()
@@ -173,12 +179,12 @@ Deno.serve(async (req) => {
                     expires_at: new Date(Date.now() + tokens.expires_in * 1000).toISOString()
                 }).eq('id', stateRecord.id)
 
-                // Redirect back to frontend with success
-                return Response.redirect(`${siteUrl}/editor/${stateRecord.project_id}?db_oauth_success=true`, 302)
+                // Redirect back to frontend with success (using the origin URL from when flow started)
+                return Response.redirect(`${redirectBase}/project/${stateRecord.project_id}?db_oauth_success=true`, 302)
 
             } catch (tokenError) {
                 console.error('Token exchange error:', tokenError)
-                return Response.redirect(`${siteUrl}/editor?db_oauth_error=Token%20exchange%20error`, 302)
+                return Response.redirect(`${redirectBase}/?db_oauth_error=Token%20exchange%20error`, 302)
             }
         }
 

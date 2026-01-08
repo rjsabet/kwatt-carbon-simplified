@@ -2781,6 +2781,7 @@ root.render(
                             isOpen={isDatabaseModalOpen}
                             onClose={() => setIsDatabaseModalOpen(false)}
                             projectId={id}
+                            project={project}
                             onConnectionSuccess={(data) => {
                                 setProject(prev => ({
                                     ...prev,
@@ -2789,6 +2790,14 @@ root.render(
                                     supabase_connected_at: new Date().toISOString()
                                 }));
                                 setIsDatabaseModalOpen(false);
+                            }}
+                            onDisconnect={() => {
+                                setProject(prev => ({
+                                    ...prev,
+                                    supabase_project_url: null,
+                                    supabase_anon_key: null,
+                                    supabase_connected_at: null
+                                }));
                             }}
                         />
 

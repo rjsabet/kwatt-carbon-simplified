@@ -499,6 +499,23 @@ Deno.serve(async (req) => {
             }
         }
 
+        // Check if project has a database connected (for context in system prompt)
+        let hasConnectedDatabase = false;
+        let connectedDatabaseUrl = null;
+        if (projectId) {
+            const { data: projectData } = await supabaseAdmin
+                .from('projects')
+                .select('supabase_project_url, supabase_connected_at')
+                .eq('id', projectId)
+                .eq('user_id', user.id)
+                .single();
+
+            if (projectData?.supabase_project_url && projectData?.supabase_connected_at) {
+                hasConnectedDatabase = true;
+                connectedDatabaseUrl = projectData.supabase_project_url;
+            }
+        }
+
         // 2. Initialize Bedrock
         const region = Deno.env.get('AWS_REGION') ?? 'us-east-1';
         const accessKeyId = Deno.env.get('AWS_ACCESS_KEY_ID');
@@ -535,7 +552,28 @@ Deno.serve(async (req) => {
         console.log('Content type detected:', detectionResult.type, 'confidence:', detectionResult.confidence, 'signals:', detectionResult.signals.slice(0, 5));
 
         // Get the domain-specific section based on detected type
-        const domainSection = DOMAIN_SECTIONS[detectionResult.type] || DOMAIN_SECTIONS.web_app;
+        let domainSection = DOMAIN_SECTIONS[detectionResult.type] || DOMAIN_SECTIONS.web_app;
+
+        // If database mode, add dynamic database connection status
+        if (detectionResult.type === 'database') {
+            const dbStatusSection = hasConnectedDatabase
+                ? `
+**DATABASE STATUS: CONNECTED**
+- This project has a Supabase database connected: ${connectedDatabaseUrl}
+- You can generate code that interacts with the database using the Supabase client
+- The user has already set up their database connection, so you can write actual database queries
+- Use \`import { supabase } from '../lib/supabase'\` for database operations
+`
+                : `
+**DATABASE STATUS: NOT CONNECTED**
+- This project does NOT have a database connected yet
+- Before writing any database code, inform the user they need to connect their database first
+- Tell them: "To use database features, please connect your Supabase database using the Database panel in the sidebar."
+- You can still help them design the UI and data structures, but actual database operations won't work until they connect
+- Focus on UI/UX patterns and mock data for now
+`;
+            domainSection = domainSection.replace('</database_integration>', dbStatusSection + '</database_integration>');
+        }
 
         const systemPromptText = `
 You are an expert Senior React Developer, UI/UX Designer, and Accessibility Specialist.

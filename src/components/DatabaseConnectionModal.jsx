@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { X, Database, Loader, CheckCircle, ArrowRight, ExternalLink, AlertCircle, RefreshCw } from 'lucide-react';
+import { X, Database, Loader, CheckCircle, ArrowRight, ExternalLink, AlertCircle, RefreshCw, Unlink, Settings } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import './DatabaseConnectionModal.css';
 
@@ -7,7 +7,7 @@ import './DatabaseConnectionModal.css';
  * DatabaseConnectionModal - Multi-step wizard for connecting a Supabase database
  *
  * Flow:
- * 1. SETUP - Instructions for creating Supabase account
+ * 1. SETUP - Instructions for creating Supabase account (or MANAGE if already connected)
  * 2. AUTHORIZING - OAuth redirect to Supabase
  * 3. PROJECT_SELECT - Choose which project to connect
  * 4. SUCCESS - Connection confirmed
@@ -16,9 +16,11 @@ export function DatabaseConnectionModal({
     isOpen,
     onClose,
     projectId,
-    onConnectionSuccess
+    project, // Pass the full project object to check connection status
+    onConnectionSuccess,
+    onDisconnect // Callback when database is disconnected
 }) {
-    const [step, setStep] = useState('SETUP'); // SETUP, AUTHORIZING, PROJECT_SELECT, SUCCESS
+    const [step, setStep] = useState('SETUP'); // SETUP, MANAGE, AUTHORIZING, PROJECT_SELECT, SUCCESS
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [supabaseProjects, setSupabaseProjects] = useState([]);
@@ -42,7 +44,7 @@ export function DatabaseConnectionModal({
 
     const currentStepIndex = getCurrentStepIndex();
 
-    // Check for OAuth callback on mount
+    // Check connection status and OAuth callback on mount
     useEffect(() => {
         if (!isOpen) return;
 
@@ -59,8 +61,13 @@ export function DatabaseConnectionModal({
         } else if (oauthError) {
             setError(decodeURIComponent(oauthError));
             window.history.replaceState({}, '', window.location.pathname);
+        } else if (project?.supabase_connected_at && project?.supabase_project_url) {
+            // Database is already connected - show manage view
+            setStep('MANAGE');
+        } else {
+            setStep('SETUP');
         }
-    }, [isOpen]);
+    }, [isOpen, project]);
 
     // Fetch user's Supabase projects
     const fetchProjects = async () => {
@@ -108,8 +115,10 @@ export function DatabaseConnectionModal({
                 throw new Error('Not authenticated');
             }
 
+            // Pass origin URL so callback knows where to redirect back to
+            const originUrl = window.location.origin;
             const response = await fetch(
-                `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/supabase-oauth?action=initiate&project_id=${projectId}`,
+                `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/supabase-oauth?action=initiate&project_id=${projectId}&origin=${encodeURIComponent(originUrl)}`,
                 {
                     method: 'GET',
                     headers: {
@@ -135,6 +144,42 @@ export function DatabaseConnectionModal({
         } catch (err) {
             console.error('OAuth initiation failed:', err);
             setError(err.message || 'Failed to start authorization');
+            setLoading(false);
+        }
+    };
+
+    // Disconnect database
+    const handleDisconnect = async () => {
+        if (!confirm('Are you sure you want to disconnect this database? Your code will still reference Supabase but the credentials will be removed.')) {
+            return;
+        }
+
+        setLoading(true);
+        setError(null);
+        try {
+            // Clear database connection from project
+            const { error: updateError } = await supabase
+                .from('projects')
+                .update({
+                    supabase_project_url: null,
+                    supabase_anon_key: null,
+                    supabase_connected_at: null
+                })
+                .eq('id', projectId);
+
+            if (updateError) throw updateError;
+
+            // Notify parent
+            if (onDisconnect) {
+                onDisconnect();
+            }
+
+            // Show setup view
+            setStep('SETUP');
+        } catch (err) {
+            console.error('Disconnect failed:', err);
+            setError(err.message || 'Failed to disconnect database');
+        } finally {
             setLoading(false);
         }
     };
@@ -308,6 +353,70 @@ export function DatabaseConnectionModal({
                                     <>Continue to Authorization <ArrowRight size={18} /></>
                                 )}
                             </button>
+                        </div>
+                    )}
+
+                    {/* MANAGE Step - Already connected */}
+                    {step === 'MANAGE' && (
+                        <div className="db-setup-container">
+                            <div className="db-success-icon">
+                                <CheckCircle size={48} />
+                            </div>
+
+                            <h3 className="db-success-title">Database Connected</h3>
+
+                            <p className="db-setup-description">
+                                Your Supabase database is connected and ready to use.
+                            </p>
+
+                            <div className="db-connected-info" style={{ marginTop: '1.5rem' }}>
+                                <div className="db-info-row">
+                                    <span className="db-info-label">Project URL</span>
+                                    <span className="db-info-value" style={{ fontSize: '0.75rem', wordBreak: 'break-all' }}>
+                                        {project?.supabase_project_url || 'N/A'}
+                                    </span>
+                                </div>
+                                <div className="db-info-row">
+                                    <span className="db-info-label">Connected</span>
+                                    <span className="db-info-value">
+                                        {project?.supabase_connected_at
+                                            ? new Date(project.supabase_connected_at).toLocaleDateString('en-US', {
+                                                month: 'short',
+                                                day: 'numeric',
+                                                year: 'numeric',
+                                                hour: 'numeric',
+                                                minute: '2-digit'
+                                            })
+                                            : 'N/A'}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'flex', gap: '1rem', marginTop: '1.5rem' }}>
+                                <button
+                                    onClick={handleDisconnect}
+                                    disabled={loading}
+                                    className="db-btn-secondary"
+                                    style={{ flex: 1, color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.3)' }}
+                                >
+                                    {loading ? (
+                                        <><Loader className="animate-spin" size={18} /> Disconnecting...</>
+                                    ) : (
+                                        <><Unlink size={18} /> Disconnect</>
+                                    )}
+                                </button>
+                                <button
+                                    onClick={handleClose}
+                                    className="db-btn-primary"
+                                    style={{ flex: 1 }}
+                                >
+                                    Done
+                                </button>
+                            </div>
+
+                            <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '1rem', textAlign: 'center' }}>
+                                To switch to a different Supabase project, disconnect first then reconnect.
+                            </p>
                         </div>
                     )}
 

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, Globe, Download, CreditCard, CheckCircle, Loader, Copy, AlertCircle, ArrowRight, Lock, ExternalLink, Trash2 } from 'lucide-react';
-import { initiateHosting, checkDeploymentStatus, finalizeDeployment, undeployProject, updateDeployment, getDeploymentStats, RateLimitError } from '../utils/deployment';
+import { initiateHosting, checkDeploymentStatus, finalizeDeployment, undeployProject, updateDeployment, getDeploymentStats, getRateLimitStatus, RateLimitError } from '../utils/deployment';
 import JSZip from 'jszip';
 import './DeploymentModal.css';
 import { useSubscription } from '../hooks/useSubscription';
@@ -32,6 +32,7 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
     const [showConfirmDeployChanges, setShowConfirmDeployChanges] = useState(false);
     const [isUpdatingDeployment, setIsUpdatingDeployment] = useState(false);
     const [existingLiveProject, setExistingLiveProject] = useState(null);
+    const [rateLimitStatus, setRateLimitStatus] = useState(null);
 
     const { subscription, canDeploy } = useSubscription();
 
@@ -70,6 +71,20 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
         }
     }, [currentStepIndex, furthestStepReachedIndex]);
 
+    // Fetch rate limit status when modal opens
+    useEffect(() => {
+        const fetchRateLimitStatus = async () => {
+            if (!isOpen) return;
+            try {
+                const status = await getRateLimitStatus();
+                setRateLimitStatus(status);
+            } catch (err) {
+                console.error('Failed to fetch rate limit status:', err);
+            }
+        };
+        fetchRateLimitStatus();
+    }, [isOpen]);
+
     // Check if project is live when modal opens
     useEffect(() => {
         const checkProjectStatus = async () => {
@@ -105,7 +120,7 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
                                 .eq('user_id', session.session.user.id)
                                 .eq('deployment_status', 'live')
                                 .neq('id', projectId)
-                                .single();
+                                .maybeSingle();
 
                             if (liveProject) {
                                 setExistingLiveProject(liveProject);
@@ -322,9 +337,56 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
         }
     };
 
-    // Polling Effect
+    // Poll for validation record on INSTRUCTIONS step (CNAME may not be ready immediately)
     useEffect(() => {
         let interval;
+        let retryCount = 0;
+        const maxRetries = 20; // Stop after ~2 minutes
+
+        if (step === 'INSTRUCTIONS' && awsData && !awsData.validationRecord) {
+            // Poll every 6 seconds until we get the validation record (reduced frequency to avoid rate limits)
+            interval = setInterval(async () => {
+                retryCount++;
+                if (retryCount > maxRetries) {
+                    clearInterval(interval);
+                    console.log("Stopped polling for validation record after max retries");
+                    return;
+                }
+                try {
+                    const statusData = await checkDeploymentStatus(projectId);
+                    if (statusData.validationRecord) {
+                        setAwsData(prev => ({ ...prev, validationRecord: statusData.validationRecord }));
+                        clearInterval(interval);
+                    }
+                } catch (err) {
+                    // If rate limited, slow down
+                    if (err.message?.includes('429') || err.name === 'FunctionsHttpError') {
+                        console.warn("Rate limited, slowing down polling...");
+                        clearInterval(interval);
+                        // Retry after 30 seconds
+                        setTimeout(() => {
+                            if (step === 'INSTRUCTIONS' && !awsData?.validationRecord) {
+                                checkDeploymentStatus(projectId).then(statusData => {
+                                    if (statusData.validationRecord) {
+                                        setAwsData(prev => ({ ...prev, validationRecord: statusData.validationRecord }));
+                                    }
+                                }).catch(console.error);
+                            }
+                        }, 30000);
+                    } else {
+                        console.error("Error fetching validation record:", err);
+                    }
+                }
+            }, 6000);
+        }
+        return () => clearInterval(interval);
+    }, [step, projectId, awsData?.validationRecord]);
+
+    // Polling Effect for DNS verification
+    useEffect(() => {
+        let interval;
+        let pollInterval = 10000; // Start with 10 seconds
+
         if (step === 'POLLING') {
             interval = setInterval(async () => {
                 try {
@@ -351,9 +413,17 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
                         setStep('SUCCESS');
                     }
                 } catch (err) {
-                    console.error("Polling error", err);
+                    // If rate limited, slow down significantly
+                    if (err.message?.includes('429') || err.name === 'FunctionsHttpError') {
+                        console.warn("Rate limited during DNS polling, slowing down...");
+                        clearInterval(interval);
+                        pollInterval = 30000; // Slow to 30 seconds
+                        interval = setInterval(arguments.callee, pollInterval);
+                    } else {
+                        console.error("Polling error", err);
+                    }
                 }
-            }, 5000);
+            }, pollInterval);
         } else {
             setPollStartTime(null);
         }
@@ -367,7 +437,7 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
             if (!pollStartTime) setPollStartTime(Date.now());
 
             timeoutInterval = setInterval(() => {
-                if (pollStartTime && (Date.now() - pollStartTime > 180000)) { // 3 minutes
+                if (pollStartTime && (Date.now() - pollStartTime > 600000)) { // 10 minutes (DNS propagation can be slow)
                     setStep('POLLING_TIMEOUT');
                 }
             }, 1000);
@@ -474,6 +544,65 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
                         </div>
                     )}
 
+                    {/* Rate Limit Status Banner */}
+                    {rateLimitStatus && (rateLimitStatus.isLockedOut || rateLimitStatus.dailyRemaining === 0) && (
+                        <div style={{
+                            background: 'rgba(239, 68, 68, 0.1)',
+                            border: '1px solid rgba(239, 68, 68, 0.3)',
+                            borderRadius: '8px',
+                            padding: '1rem',
+                            marginBottom: '1rem',
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: '0.75rem'
+                        }}>
+                            <AlertCircle style={{ color: '#ef4444', flexShrink: 0, marginTop: '2px' }} size={20} />
+                            <div>
+                                <p style={{ fontWeight: 600, color: '#fecaca', marginBottom: '0.25rem' }}>
+                                    {rateLimitStatus.isLockedOut ? 'Deployment Locked' : 'Daily Limit Reached'}
+                                </p>
+                                <p style={{ fontSize: '0.8rem', color: '#9ca3af', marginBottom: '0.5rem' }}>
+                                    {rateLimitStatus.isLockedOut
+                                        ? 'You deployed 3+ times within an hour, triggering a 24-hour cooldown.'
+                                        : `You've used all ${rateLimitStatus.dailyLimit} deployments for today.`}
+                                </p>
+                                <p style={{ fontSize: '0.85rem', color: '#fbbf24', fontWeight: 500 }}>
+                                    You can deploy again: {new Date(rateLimitStatus.isLockedOut ? rateLimitStatus.lockoutEndsAt : rateLimitStatus.resetAt).toLocaleString('en-US', {
+                                        timeZone: 'America/New_York',
+                                        weekday: 'short',
+                                        month: 'short',
+                                        day: 'numeric',
+                                        hour: 'numeric',
+                                        minute: '2-digit',
+                                        hour12: true
+                                    })} EDT
+                                </p>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Rate Limit Info (when not blocked) */}
+                    {rateLimitStatus && !rateLimitStatus.isLockedOut && rateLimitStatus.dailyRemaining > 0 && (
+                        <div style={{
+                            background: 'rgba(34, 197, 94, 0.1)',
+                            border: '1px solid rgba(34, 197, 94, 0.2)',
+                            borderRadius: '8px',
+                            padding: '0.75rem 1rem',
+                            marginBottom: '1rem',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            fontSize: '0.8rem'
+                        }}>
+                            <span style={{ color: 'var(--text-secondary)' }}>
+                                Deployments remaining today:
+                            </span>
+                            <span style={{ color: '#4ade80', fontWeight: 600 }}>
+                                {rateLimitStatus.dailyRemaining} / {rateLimitStatus.dailyLimit}
+                            </span>
+                        </div>
+                    )}
+
                     {/* PACKAGING Step - New first step */}
                     {step === 'PACKAGING' && !isLiveProject && (
                         <div className="deploy-packaging-container">
@@ -529,8 +658,11 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
                                         onClick={handlePackaging}
                                         className="deploy-btn-primary"
                                         style={{ marginTop: '1.5rem' }}
+                                        disabled={rateLimitStatus?.isLockedOut || rateLimitStatus?.dailyRemaining === 0}
                                     >
-                                        Package Project <ArrowRight size={18} />
+                                        {rateLimitStatus?.isLockedOut || rateLimitStatus?.dailyRemaining === 0
+                                            ? 'Deployment Limit Reached'
+                                            : <>Package Project <ArrowRight size={18} /></>}
                                     </button>
                                 )}
                             </div>
@@ -765,8 +897,13 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
                                         </div>
                                     </InstructionBox>
                                 ) : (
-                                    <div className="deploy-error-box" style={{ borderColor: 'rgba(234, 179, 8, 0.3)', backgroundColor: 'rgba(234, 179, 8, 0.1)', color: '#fde047' }}>
-                                        <Loader size={14} className="animate-spin" /> Fetching SSL Validation Record...
+                                    <div className="deploy-error-box" style={{ borderColor: 'rgba(234, 179, 8, 0.3)', backgroundColor: 'rgba(234, 179, 8, 0.1)', color: '#fde047', flexDirection: 'column', alignItems: 'center', gap: '0.5rem' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                            <Loader size={14} className="animate-spin" /> Fetching SSL Validation Record...
+                                        </div>
+                                        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                                            AWS is generating your SSL certificate. This usually takes 10-30 seconds.
+                                        </span>
                                     </div>
                                 )}
                             </div>
@@ -783,10 +920,15 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
                                     onClick={() => setStep('POLLING')}
                                     className="deploy-btn-primary"
                                     style={{ flex: 1 }}
+                                    disabled={!awsData.validationRecord}
+                                    title={!awsData.validationRecord ? 'Please wait for the CNAME record to load' : ''}
                                 >
-                                    I've updated my DNS records
+                                    {!awsData.validationRecord ? 'Waiting for CNAME...' : "I've updated BOTH records"}
                                 </button>
                             </div>
+                            <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textAlign: 'center', marginTop: '0.75rem' }}>
+                                You must add BOTH the nameservers AND the CNAME record for SSL to work.
+                            </p>
                         </div>
                     )}
 
@@ -797,8 +939,8 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
                                 <Globe style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', color: '#3b82f6' }} size={24} />
                             </div>
                             <h3 className="deploy-modal-title" style={{ marginBottom: '0.5rem' }}>Verifying Configuration...</h3>
-                            <p className="plan-desc" style={{ marginBottom: '1.5rem', maxWidth: '300px', margin: '0 auto 1.5rem' }}>
-                                We are checking your DNS propagation and SSL certificate status. This can take a few minutes.
+                            <p className="plan-desc" style={{ marginBottom: '1.5rem', maxWidth: '340px', margin: '0 auto 1.5rem' }}>
+                                Waiting for DNS propagation and SSL certificate validation. This typically takes 5-15 minutes, but can take up to 48 hours in some cases.
                             </p>
 
                             {/* Debug Status View */}
@@ -819,14 +961,19 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
 
                     {step === 'POLLING_TIMEOUT' && (
                         <div className="deploy-spinner-container">
-                            <div className="deploy-error-box" style={{ justifyContent: 'center', backgroundColor: 'rgba(239, 68, 68, 0.1)', borderColor: 'rgba(239, 68, 68, 0.5)', color: '#fecaca' }}>
-                                <AlertCircle size={20} /> Verification Timed Out
+                            <div className="deploy-error-box" style={{ justifyContent: 'center', backgroundColor: 'rgba(234, 179, 8, 0.1)', borderColor: 'rgba(234, 179, 8, 0.5)', color: '#fde047' }}>
+                                <AlertCircle size={20} /> Still Waiting for DNS
                             </div>
 
-                            <h3 className="deploy-modal-title" style={{ marginBottom: '0.5rem' }}>Still Verifying...</h3>
-                            <p className="plan-desc" style={{ marginBottom: '1.5rem', maxWidth: '300px', margin: '0 auto' }}>
-                                It's taking longer than expected to verify your DNS settings. This usually means there is a typo in the records or propagation is slow.
+                            <h3 className="deploy-modal-title" style={{ marginBottom: '0.5rem' }}>DNS Propagation in Progress</h3>
+                            <p className="plan-desc" style={{ marginBottom: '1rem', maxWidth: '340px', margin: '0 auto 1rem' }}>
+                                DNS changes can take up to 48 hours to propagate globally. Please verify:
                             </p>
+                            <ul style={{ textAlign: 'left', fontSize: '0.8rem', color: 'var(--text-secondary)', maxWidth: '300px', margin: '0 auto 1.5rem', paddingLeft: '1.5rem' }}>
+                                <li>Nameservers are correctly set</li>
+                                <li>CNAME validation record is added</li>
+                                <li>No typos in the record values</li>
+                            </ul>
 
                             <div style={{ display: 'flex', gap: '1rem', justifyContent: 'center' }}>
                                 <button
