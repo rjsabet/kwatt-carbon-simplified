@@ -601,6 +601,11 @@ export default function App() {
         // Clear last error so it doesn't persist
         lastErrorRef.current = '';
 
+        // CRITICAL: Stop multi-turn generation
+        setIsGeneratingFromPlan(false);
+        isGeneratingFromPlanRef.current = false;
+        setPendingPlan(null);
+
         setIsStreaming(false);
         setMessages(prev => [...prev, { role: 'system', content: 'Generation stopped by user. Auto-fix disabled until you send a new message.' }]);
     };
@@ -835,6 +840,7 @@ export default function App() {
 
         // Build user message with optional image
         const isAutoFix = options?.type === 'auto_fix';
+        const isSilentContinuation = options?.isContinuation === true;
         const userMsg = {
             role: 'user',
             content: textToSend,
@@ -845,7 +851,11 @@ export default function App() {
 
         // UI Update (Visual Only)
         // For auto-fix, show a subtle system message instead of the raw error
-        if (isAutoFix) {
+        // For continuations, show nothing - it's an internal process
+        if (isSilentContinuation) {
+            // Silent continuation - no visible user message
+            // Just add a placeholder for the assistant response
+        } else if (isAutoFix) {
             setMessages(prev => [...prev, { role: 'system', content: 'Auto-fixing detected error...' }]);
         } else {
             setMessages(prev => [...prev, userMsg]);
@@ -857,8 +867,8 @@ export default function App() {
         setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
 
         try {
-            // Save User Message (don't save auto-fix system messages to DB)
-            if (!isAutoFix) {
+            // Save User Message (don't save auto-fix or continuation messages to DB)
+            if (!isAutoFix && !isSilentContinuation) {
                 await supabase.from('messages').insert({
                     project_id: id,
                     role: 'user',
@@ -889,6 +899,7 @@ export default function App() {
             // Two-phase generation: determine phase based on mode and context
             // Use forceGenerate option to bypass async state update issues
             const isForceGenerate = options.forceGenerate === true;
+            const isContinuation = options.isContinuation === true;
             const planToUse = isForceGenerate && options.plan ? options.plan : pendingPlan;
             
             // Smart detection: should this request use planning or direct implementation?
@@ -896,7 +907,10 @@ export default function App() {
             
             // Determine the current phase
             let currentPhase;
-            if (isForceGenerate) {
+            if (isContinuation) {
+                // Multi-turn continuation - continuing from [CONTINUE] signal
+                currentPhase = 'continuation';
+            } else if (isForceGenerate) {
                 currentPhase = 'generate';
             } else if (isGeneratingFromPlan) {
                 currentPhase = 'generate';
@@ -1063,11 +1077,73 @@ export default function App() {
                 });
                 console.log('Two-phase: Plan detected with', parsedPlan.fileCount, 'files');
             } else if (isGeneratingFromPlanRef.current) {
-                // Generation complete - clear the pending plan and reset ref
+                // =============================================================================
+                // MULTI-TURN GENERATION: Check for [CONTINUE] signal
+                // =============================================================================
+                const hasContinueSignal = buffer.includes('[CONTINUE]');
+                
+                if (hasContinueSignal) {
+                    // More files to generate - auto-continue after a brief delay
+                    console.log('Multi-turn: [CONTINUE] detected, auto-continuing...');
+                    
+                    // Keep the plan active for continuation
+                    const currentPlan = pendingPlan || options.plan;
+                    
+                    // Extract the last progress block to tell the model what's done
+                    const progressMatch = buffer.match(/<progress>([\s\S]*?)<\/progress>/g);
+                    const lastProgressBlock = progressMatch ? progressMatch[progressMatch.length - 1] : '';
+                    
+                    // Parse completed items from progress block
+                    const completedItems = [];
+                    const pendingItems = [];
+                    const itemRegex = /- \[(x| )\] (.+)/g;
+                    let match;
+                    while ((match = itemRegex.exec(lastProgressBlock)) !== null) {
+                        if (match[1] === 'x') {
+                            completedItems.push(match[2].trim());
+                        } else {
+                            pendingItems.push(match[2].trim());
+                        }
+                    }
+                    
+                    // Get list of files already created in this session
+                    const createdFiles = files
+                        .filter(f => f.path.startsWith('/src/') || f.path === '/package.json')
+                        .map(f => f.path);
+                    
+                    // Build explicit continuation message with the NEXT item highlighted
+                    const nextItem = pendingItems[0] || 'Final polish';
+                    let continuationMsg = `CONTINUATION\n\n`;
+                    continuationMsg += `✅ DONE: ${completedItems.join(', ') || 'none'}\n`;
+                    continuationMsg += `📁 FILES: ${createdFiles.join(', ') || 'none'}\n`;
+                    continuationMsg += `⏳ REMAINING: ${pendingItems.join(', ') || 'done'}\n\n`;
+                    continuationMsg += `NOW: Generate "${nextItem}" with a descriptive progress message.`;
+                    
+                    console.log('Multi-turn: Completed items:', completedItems.length, 'Pending:', pendingItems.length);
+                    
+                    // Small delay to allow UI to update, then continue
+                    setTimeout(() => {
+                        handleSend(continuationMsg, { 
+                            forceGenerate: true, 
+                            plan: currentPlan,
+                            isContinuation: true 
+                        });
+                    }, 100);
+                } else {
+                    // No [CONTINUE] signal - generation complete
+                    console.log('Two-phase: Generation complete (no [CONTINUE])');
+                    
+                    // Reset immediately
+                    setPendingPlan(null);
+                    setIsGeneratingFromPlan(false);
+                    isGeneratingFromPlanRef.current = false;
+                }
+            } else if (!parsedPlan && isGeneratingFromPlanRef.current && !buffer.includes('[CONTINUE]')) {
+                // Edge case: We're in generation mode but condition wasn't met - still reset
+                console.log('Edge case reset: Clearing generation state');
                 setPendingPlan(null);
                 setIsGeneratingFromPlan(false);
                 isGeneratingFromPlanRef.current = false;
-                console.log('Two-phase: Generation complete');
             }
 
             // Use callback to get latest files state (avoids stale closure)
@@ -1107,6 +1183,15 @@ export default function App() {
 
             // Note: Incomplete generation detection disabled - was causing false positives
             // Preview errors will still trigger auto-fix when needed
+            
+            // FINAL SAFETY: If no [CONTINUE] in final buffer and we were generating, ensure state is reset
+            const finalHasContinue = buffer.includes('[CONTINUE]');
+            if (!finalHasContinue && (isGeneratingFromPlan || isGeneratingFromPlanRef.current)) {
+                console.log('Final safety: Resetting generation state, preview should show now');
+                setPendingPlan(null);
+                setIsGeneratingFromPlan(false);
+                isGeneratingFromPlanRef.current = false;
+            }
 
         } catch (err) {
             if (err.name === 'AbortError') {
@@ -2866,8 +2951,8 @@ export default function App() {
                                     )}
                                 </div>
 
-                                {/* Send Button */}
-                                {isStreaming ? (
+                                {/* Send Button - Show stop during streaming OR multi-turn generation */}
+                                {(isStreaming || isGeneratingFromPlan) ? (
                                     <button
                                         onClick={handleStop}
                                         style={{
@@ -3286,16 +3371,16 @@ root.render(
                                 })()
                             )}
 
-                            {/* Preview Loading Overlay */}
-                            {isStreaming && (
+                            {/* Preview Loading Overlay - Show during streaming OR multi-turn generation */}
+                            {(isStreaming || isGeneratingFromPlan) && (
                                 <div style={{
                                     position: 'absolute',
                                     top: 0,
                                     left: 0,
                                     right: 0,
                                     bottom: 0,
-                                    background: 'rgba(0,0,0,0.7)',
-                                    backdropFilter: 'blur(2px)',
+                                    background: 'rgba(0,0,0,0.85)',
+                                    backdropFilter: 'blur(4px)',
                                     zIndex: 50,
                                     display: 'flex',
                                     flexDirection: 'column',
@@ -3310,7 +3395,7 @@ root.render(
                                         fontWeight: 'bold',
                                         animation: 'pulse 2s infinite'
                                     }}>
-                                        Making changes...
+                                        {isGeneratingFromPlan ? 'Building your app...' : 'Making changes...'}
                                     </span>
                                     <style>{`
                                 @keyframes pulse {
@@ -3746,7 +3831,7 @@ root.render(
                                     <ImageIcon size={20} />
                                 </label>
 
-                                {isStreaming ? (
+                                {(isStreaming || isGeneratingFromPlan) ? (
                                     <button
                                         onClick={handleStop}
                                         style={{
