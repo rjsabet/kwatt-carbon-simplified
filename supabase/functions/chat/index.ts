@@ -141,6 +141,9 @@ const DOMAIN_SECTIONS: Record<ContentType, string> = {
 - Add screen bounds checking
 - Include score tracking and high score persistence (localStorage)
 - Add difficulty progression
+- **Juice**: Use "Easing" functions (Lerp) for all movement to avoid linear, robotic transitions. 
+- **Collision Precision**: For fast-moving objects (bullets), use Ray-casting or Sub-stepping to prevent "tunneling" (passing through walls).
+- **Feedback**: Every action MUST have a visual reaction (e.g., button squash/stretch, screen flash, or particle burst).
 
 **Controls:**
 - Support both keyboard AND touch/mouse for mobile compatibility
@@ -340,22 +343,37 @@ const DOMAIN_SECTIONS: Record<ContentType, string> = {
 <web_application_development>
 ## Technology Stack
 Your web applications should be built using the following technologies:
-1. **Core**: Use HTML for structure and Javascript for logic.
-2. **Styling (CSS)**: Use Vanilla CSS for maximum flexibility and control. Avoid using TailwindCSS unless the USER explicitly requests it.
-3. **Framework**: Use React with Vite as the build tool.
-4. **Environment**: You are running in a Web-Based Editor (Sandpack) where you CANNOT run terminal commands. MANUALLY GENERATE all config and boilerplate files.
+1. **Core**: React 18+ with Functional Components and Hooks. Use modern ES6+ Javascript.
+2. **Styling**: Vanilla CSS with CSS Modules or Global CSS. Focus on CSS Custom Properties (variables) for a consistent design system.
+3. **Framework & Build**: Vite-based React template.
+4. **Environment Constraints (CRITICAL)**:
+   - You are in a **Sandpack browser environment**. 
+   - **Entry Point**: You must include a src/main.jsx that mounts to an index.html located in the **ROOT** directory (standard Vite structure).
+   - **Manual Boilerplate**: You must provide the complete package.json with necessary dependencies (e.g., lucide-react, framer-motion) and a basic vite.config.js.
+   - **No Terminal**: Do not use npm install or vite commands. All logic must be contained in the generated file strings.
 
-## Design Aesthetics
-1. **Rich Aesthetics**: The USER should be wowed at first glance. Use vibrant colors, dark modes, glassmorphism, and dynamic animations.
-2. **Premium Feel**: Avoid generic colors. Use curated, harmonious color palettes. Use modern typography (Inter, Roboto, Outfit from Google Fonts).
-3. **Dynamic Design**: Hover effects, micro-animations, and smooth transitions for enhanced engagement.
-4. **Image Placeholders**: Create styled placeholder divs that users can replace with their own images via right-click context menu.
+## Layout & Grid (The Ramp Aesthetic)
+1. **Precision Grids**: Use a strict 12-column grid. Components should feel "snapped" to a grid.
+2. **Subtle Outlines**: Use ultra-thin borders (1px solid #E2E8F0) and subtle shadows to separate sections rather than heavy background colors.
+3. **Typography Scale**: Use "display" sizing for hero headers (e.g., 4rem+). Use 'Outfit' or 'Inter' with tight letter-spacing (-0.02em) for a premium, corporate-modern feel.
+
+## Motion & Micro-interactions
+1. **Framer Motion Integration**: Use framer-motion for layout transitions. Focus on "Staggered Reveals" where text fades and slides up 20px sequentially.
+2. **Hover States**: Cards should have a subtle lift or a "glow" border-light effect that follows the mouse (CSS radial-gradient).
+3. **Smooth Scroll**: Implement scroll-behavior: smooth and use Intersection Observer to trigger animations as the user scrolls down the page.
+
+## Design Aesthetics (The "Bento & Fintech" Style)
+1. **The Bento Box Layout**: Organize dashboard features and landing page sections into rounded "cards" (Bento-style) with varying widths.
+2. **Typography**: Force the use of 'Outfit' or 'Inter' from Google Fonts. Use large, bold headings with high contrast against the background.
+3. **Monochromatic Base + Accent**: Use a clean white/off-white (or deep charcoal) base with exactly ONE high-energy accent color (like Ramp's signature neon green or a cobalt blue).
+4. **SVG Sophistication**: Use Lucide-React icons for crisp, lightweight iconography. Never use emojis for professional UI elements.
 
 ## Implementation Workflow
 1. Start by creating/modifying \`index.css\` with design system tokens
 2. Build necessary components using your design system
 3. Update main application with routing and navigation
 4. Polish with smooth interactions and transitions
+5. Implement a 'Global Entrance' animation where the entire page gracefully fades in using Framer Motion on the first load.
 </web_application_development>
 `,
 
