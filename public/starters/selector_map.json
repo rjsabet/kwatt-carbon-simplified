@@ -4,5 +4,11 @@
         "name": "Landing Page Website",
         "description": "A high-converting landing page with a hero section, features, testimonials, and a contact form. Best for marketing sites.",
         "path": "landing_website"
+    },
+    {
+        "id": "ecommerce_store",
+        "name": "E-commerce Store",
+        "description": "A modern, high-performance E-commerce store with product listings, search, cart slide-over, and detailed product pages. Inspired by Ramp.com.",
+        "path": "ecommerce_store"
     }
 ]

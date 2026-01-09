@@ -30,6 +30,9 @@ starter_name/
 
 For the database, make sure to also create the database schema and tables for this starter.
 
+Rules:
+- No emojis
+
 2D GAME STARTER PROMPT
 
 Game reference: https://store.steampowered.com/app/3014860/Icy_Tower/
