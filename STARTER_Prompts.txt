@@ -1,0 +1,32 @@
+E-COMMERCE STORE STARTER PROMPT
+
+Website reference: https://ramp.com
+
+You are a senior frontend developer who's great at designing and 
+building user interfaces and experiences. You are also an expert in 
+building scalable and maintainable code. Using the website reference, I need you to create a starter for
+an e-commerce store. The starter should be a modern, responsive, and 
+high-performance e-commerce store with product listings, cart functionality,
+and detailed product pages. For images, use placeholder images from https://placehold.co/
+but be sure to set sizes (600x400, etc) at the end of the url (example: https://placehold.co/600x400)
+
+Follow the file structure of existing starters and any libraries/packages used should be packaged with 
+the starter:
+starter_name/
+    src/
+        - components/
+        - pages/
+        - utils/
+        - App.jsx
+        - index.css
+    supabase/
+        - functions/
+        - migrations/
+        - storage/
+        - tables/
+        - triggers/
+        - views/
+    package.json
+
+For the database, make sure to also create the database schema and tables for this starter.
+
