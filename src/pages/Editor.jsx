@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, StopCircle, Undo, ThumbsUp, ThumbsDown, Image as ImageIcon, ChevronDown, X, Layers } from 'lucide-react';
+import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, StopCircle, Undo, ThumbsUp, ThumbsDown, Image as ImageIcon, ChevronDown, X, Layers, Crosshair, Copy, AlignLeft } from 'lucide-react';
 import { useParams, useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import { supabase } from '../lib/supabase';
@@ -167,6 +167,38 @@ const PREVIEW_TOOLS_CODE = `
     });
 
     // Listen for highlights from parent? (Optional advanced: highlighting)
+    // Styles for highlighter
+    const style = document.createElement('style');
+    style.textContent = \`
+        .preview-highlight {
+            outline: 2px solid #3b82f6 !important;
+            box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.3) !important;
+            cursor: crosshair !important;
+            z-index: 99999 !important;
+        }
+    \`;
+    document.head.appendChild(style);
+
+    // Simple Auto-Highlighter
+    let currentHighlight = null;
+
+    document.addEventListener('mouseover', (e) => {
+        if (currentHighlight && currentHighlight !== e.target) {
+            currentHighlight.classList.remove('preview-highlight');
+        }
+        currentHighlight = e.target;
+        // Don't highlight body or html to avoid clutter
+        if (currentHighlight !== document.body && currentHighlight !== document.documentElement) {
+            currentHighlight.classList.add('preview-highlight');
+        }
+    });
+
+    document.addEventListener('mouseout', (e) => {
+        if (currentHighlight) {
+            currentHighlight.classList.remove('preview-highlight');
+            currentHighlight = null;
+        }
+    });
 })();
 `;
 
@@ -209,6 +241,7 @@ export function Editor() {
 
     // Chat State
     const [input, setInput] = useState('');
+    const [targetedElement, setTargetedElement] = useState(null); // { tagName, html, ... }
     const [messages, setMessages] = useState([
         { role: 'assistant', content: 'System initialized. Ready to build. describe your project requirements.' }
     ]);
@@ -715,20 +748,30 @@ export default function App() {
             return;
         }
 
-        // Restore files to snapshot state
+        // 1. Populate Input with the User's Message Content (if it was a user message)
+        // This allows them to "edit and retry"
+        if (targetMsg.role === 'user') {
+            setInput(targetMsg.content);
+        }
+
+        // 2. Restore files to snapshot state
         setFiles(targetMsg.snapshot);
 
-        // Truncate messages in state
-        setMessages(prev => prev.slice(0, msgIndex + 1));
+        // 3. Truncate messages in state
+        // If we are rolling back TO this message, we generally want to remove it and everything after
+        // so we can "resend" it.
+        // So slice up to msgIndex (exclusive)
+        setMessages(prev => prev.slice(0, msgIndex));
 
-        // Delete messages from database that come after this point
+        // 4. Delete messages from database including and after this point
         if (targetMsg.created_at) {
             try {
+                // Use gte (greater than or equal) to remove the target message itself too
                 await supabase
                     .from('messages')
                     .delete()
                     .eq('project_id', id)
-                    .gt('created_at', targetMsg.created_at);
+                    .gte('created_at', targetMsg.created_at);
             } catch (err) {
                 console.error('Failed to delete messages:', err);
             }
@@ -742,8 +785,15 @@ export default function App() {
     };
 
     // Helper for Auto-Loop
+    // Helper for Auto-Loop
     const triggerAutoFix = (text) => {
         handleSend(text, { type: 'auto_fix' });
+    };
+
+    const handleTargetElement = () => {
+        if (!contextMenu || !contextMenu.target) return;
+        setTargetedElement(contextMenu.target);
+        setContextMenu(null);
     };
 
     const handleSend = async (overrideInput = null, options = {}) => {
@@ -752,7 +802,14 @@ export default function App() {
             return;
         }
 
-        const textToSend = typeof overrideInput === 'string' ? overrideInput : input;
+        let textToSend = typeof overrideInput === 'string' ? overrideInput : input;
+
+        // Append Targeted Element Context if present and not overridden
+        if (!overrideInput && targetedElement) {
+            const contextBlock = `\n\n[Targeted Element: <${targetedElement.tagName}>]\n\`\`\`html\n${targetedElement.html}\n\`\`\``;
+            textToSend += contextBlock;
+        }
+
         if (!textToSend.trim() && !attachedImage) return;
 
         // Security: Scan user input for prompt injection
@@ -842,6 +899,7 @@ export default function App() {
         // Build user message with optional image
         const isAutoFix = options?.type === 'auto_fix';
         const isSilentContinuation = options?.isContinuation === true;
+        const isHidden = options?.isHidden === true;
         const userMsg = {
             role: 'user',
             content: textToSend,
@@ -858,18 +916,30 @@ export default function App() {
             // Just add a placeholder for the assistant response
         } else if (isAutoFix) {
             setMessages(prev => [...prev, { role: 'system', content: 'Auto-fixing detected error...' }]);
-        } else {
+        } else if (!isHidden) { // Only show if not a hidden message
             setMessages(prev => [...prev, userMsg]);
         }
+
+        // Add specific handling for Hidden messages (system events) to be tracked in history but not shown?
+        // Actually, if we want the AI to see it, it must be in `messages`.
+        // If we want the user NOT to see it, we need a flag on the message object check in the render loop.
+        // Let's add it to messages with `hidden: true`.
+        if (isHidden) {
+            setMessages(prev => [...prev, { role: 'user', content: textToSend, hidden: true }]);
+        }
+
+
         setInput('');
         setAttachedImage(null); // Clear image after send
+        setTargetedElement(null); // Clear targeted element after send
 
         // Create placeholder for assistant
         setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
 
         try {
             // Save User Message (don't save auto-fix or continuation messages to DB)
-            if (!isAutoFix && !isSilentContinuation) {
+            // Also don't save hidden messages to DB
+            if (!isAutoFix && !isSilentContinuation && !isHidden) {
                 await supabase.from('messages').insert({
                     project_id: id,
                     role: 'user',
@@ -885,8 +955,15 @@ export default function App() {
             abortControllerRef.current = new AbortController();
 
             // USE messagesToUse (which might be compacted) + userMsg
-            // USE messagesToUse (which might be compacted) + userMsg
-            const apiMessages = [...messagesToUse, userMsg];
+            // Strip snapshots and other heavy fields from messages before sending to API
+            // Snapshots are only needed locally for rollback functionality
+            const stripForAPI = (msg) => ({
+                role: msg.role,
+                content: msg.content,
+                ...(msg.image && { image: msg.image }),
+                ...(msg.hidden && { hidden: msg.hidden })
+            });
+            const apiMessages = [...messagesToUse.map(stripForAPI), stripForAPI(userMsg)];
 
             // FIX: STRICT PAYLOAD CONTROL
             // Calculate size and truncate if needed
@@ -994,13 +1071,20 @@ export default function App() {
                 const chunk = decoder.decode(value, { stream: true });
                 buffer += chunk;
 
-                // Update Chat UI
+                // Update Chat UI - Update message content with chunk
                 setMessages(prev => {
                     const newArr = [...prev];
                     const lastMsgIndex = newArr.length - 1;
-                    // IMMUTABLE UPDATE: Create copy of the last message
                     const lastMsg = { ...newArr[lastMsgIndex] };
-                    lastMsg.content += chunk;
+
+                    let newContent = lastMsg.content + chunk;
+
+                    // Remove complete tool use blocks from display
+                    newContent = newContent.replace(/\[TOOL_USE:[^\]]+\]/g, '');
+                    // Remove [Final non-technical summary] tag
+                    newContent = newContent.replace(/\[Final non-technical summary\]/g, '');
+
+                    lastMsg.content = newContent;
                     newArr[lastMsgIndex] = lastMsg;
                     return newArr;
                 });
@@ -1049,11 +1133,13 @@ export default function App() {
                                 updateFile(f.path, f.content);
                             });
 
-                            // Notify User/System
-                            setMessages(prev => [...prev, {
-                                role: 'system',
-                                content: `⚡ Injected starter template: ${input.starter_id} (${count} files).`
-                            }]);
+                            // Background operation - do not show system message
+                            console.log(`⚡ Injected starter template: ${input.starter_id} (${count} files).`);
+
+                            // AUTO-CONTINUE
+                            setTimeout(() => {
+                                handleSend(`[SYSTEM: Starter '${input.starter_id}' injected. Proceed with user request.]`, { isHidden: true });
+                            }, 500);
                         }
 
                     } catch (e) {
@@ -1471,17 +1557,7 @@ export default function App() {
         });
     };
 
-    const handleTargetElement = () => {
-        if (!contextMenu?.target) return;
-        const { tagName, html, componentName } = contextMenu.target;
-        const snippet = `[Targeted Element: <${tagName}> ${componentName ? `(${componentName})` : ''}]\n\`\`\`html\n${html}\n\`\`\``;
 
-        setInput(prev => prev ? prev + '\n' + snippet : snippet);
-        setContextMenu(null);
-
-        // Focus input
-        // (Optional: add ref to input to focus it)
-    };
 
     const handleReplaceImageClick = () => {
         if (hiddenFileInputRef.current) {
@@ -2744,6 +2820,61 @@ export default function App() {
                         </div>
                     )}
 
+                    {/* Targeted Element Block */}
+                    {targetedElement && (
+                        <div style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            background: 'var(--bg-tertiary)',
+                            border: '1px solid var(--border-primary)',
+                            borderRadius: '8px',
+                            padding: '0.5rem',
+                            marginBottom: '0.5rem',
+                            position: 'relative'
+                        }}>
+                            <div style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                marginBottom: '0.25rem'
+                            }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                    <Crosshair size={14} style={{ color: 'var(--accent-primary)' }} />
+                                    <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-primary)' }}>
+                                        Target: {targetedElement.tagName.toLowerCase()} {targetedElement.id ? `#${targetedElement.id}` : ''}
+                                    </span>
+                                </div>
+                                <button
+                                    onClick={() => setTargetedElement(null)}
+                                    style={{
+                                        background: 'transparent',
+                                        border: 'none',
+                                        color: 'var(--text-muted)',
+                                        cursor: 'pointer',
+                                        padding: '0.25rem',
+                                        display: 'flex',
+                                        alignItems: 'center'
+                                    }}
+                                >
+                                    ✕
+                                </button>
+                            </div>
+                            <div style={{
+                                background: 'rgba(0,0,0,0.3)',
+                                padding: '0.5rem',
+                                borderRadius: '4px',
+                                fontSize: '0.7rem',
+                                fontFamily: 'monospace',
+                                color: 'var(--text-secondary)',
+                                overflowX: 'auto',
+                                whiteSpace: 'pre-wrap',
+                                maxHeight: '100px'
+                            }}>
+                                {targetedElement.html}
+                            </div>
+                        </div>
+                    )}
+
                     <div style={{
                         display: 'flex',
                         flexDirection: 'column',
@@ -3217,21 +3348,31 @@ export default function App() {
                                         position: 'fixed',
                                         left: contextMenu.x + 400,
                                         top: contextMenu.y + 50,
-                                        background: 'var(--bg-secondary)',
-                                        border: '1px solid var(--border-primary)',
+                                        background: '#1e1e1e',
+                                        border: '1px solid #333',
                                         borderRadius: '8px',
-                                        boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                                        boxShadow: '0 4px 20px rgba(0,0,0,0.4)',
                                         zIndex: 1000,
-                                        minWidth: '150px',
-                                        padding: '0.5rem 0'
+                                        minWidth: '200px',
+                                        padding: '0.5rem',
+                                        color: '#E0E0E0'
                                     }}
                                 >
-                                    <div style={{ padding: '0.5rem 1rem', borderBottom: '1px solid var(--border-primary)', fontSize: '0.75rem', color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                    <div style={{
+                                        padding: '0.5rem 0.75rem',
+                                        borderBottom: '1px solid #333',
+                                        fontSize: '0.75rem',
+                                        fontWeight: 600,
+                                        color: '#888',
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        marginBottom: '0.25rem'
+                                    }}>
                                         <span>{contextMenu.target.tagName}</span>
                                         <button
                                             onClick={() => setContextMenu(null)}
-                                            style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '4px' }}
-                                            aria-label="Close menu"
+                                            style={{ background: 'transparent', border: 'none', color: '#666', cursor: 'pointer', padding: '0' }}
                                         >
                                             <X size={14} />
                                         </button>
@@ -3239,31 +3380,137 @@ export default function App() {
 
                                     <button
                                         onClick={handleTargetElement}
-                                        style={{ display: 'block', width: '100%', textAlign: 'left', padding: '0.5rem 1rem', background: 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontSize: '0.875rem' }}
-                                        className="hover:bg-gray-700"
+                                        style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.75rem',
+                                            width: '100%',
+                                            textAlign: 'left',
+                                            padding: '0.5rem 0.75rem',
+                                            background: 'transparent',
+                                            border: 'none',
+                                            color: '#E0E0E0',
+                                            cursor: 'pointer',
+                                            fontSize: '0.875rem',
+                                            borderRadius: '4px',
+                                            transition: 'background 0.2s'
+                                        }}
+                                        onMouseEnter={(e) => e.target.style.background = 'rgba(255,255,255,0.1)'}
+                                        onMouseLeave={(e) => e.target.style.background = 'transparent'}
                                     >
-                                        🎯 Target Element
+                                        <Crosshair size={16} />
+                                        Target Element
+                                    </button>
+
+                                    {/* Fake Copy Actions */}
+                                    {/* (In a real implementation we would implement logic, but for now just visual as per request) */}
+                                    {/* Actually I should implement logic if easy, otherwise placeholder */}
+                                    <button
+                                        onClick={() => {
+                                            navigator.clipboard.writeText(contextMenu.target.componentName || contextMenu.target.tagName);
+                                            setContextMenu(null);
+                                        }}
+                                        style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.75rem',
+                                            width: '100%',
+                                            textAlign: 'left',
+                                            padding: '0.5rem 0.75rem',
+                                            background: 'transparent',
+                                            border: 'none',
+                                            color: '#E0E0E0',
+                                            cursor: 'pointer',
+                                            fontSize: '0.875rem',
+                                            borderRadius: '4px',
+                                            transition: 'background 0.2s'
+                                        }}
+                                        onMouseEnter={(e) => e.target.style.background = 'rgba(255,255,255,0.1)'}
+                                        onMouseLeave={(e) => e.target.style.background = 'transparent'}
+                                    >
+                                        <Copy size={16} />
+                                        Copy Class
+                                    </button>
+
+                                    <button
+                                        onClick={() => {
+                                            navigator.clipboard.writeText(contextMenu.target.text);
+                                            setContextMenu(null);
+                                        }}
+                                        style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.75rem',
+                                            width: '100%',
+                                            textAlign: 'left',
+                                            padding: '0.5rem 0.75rem',
+                                            background: 'transparent',
+                                            border: 'none',
+                                            color: '#E0E0E0',
+                                            cursor: 'pointer',
+                                            fontSize: '0.875rem',
+                                            borderRadius: '4px',
+                                            transition: 'background 0.2s'
+                                        }}
+                                        onMouseEnter={(e) => e.target.style.background = 'rgba(255,255,255,0.1)'}
+                                        onMouseLeave={(e) => e.target.style.background = 'transparent'}
+                                    >
+                                        <AlignLeft size={16} />
+                                        Copy Text
                                     </button>
 
                                     {(contextMenu.target.isImage || contextMenu.target.tagName === 'IMG') && (
                                         <button
                                             onClick={handleReplaceImageClick}
-                                            style={{ display: 'block', width: '100%', textAlign: 'left', padding: '0.5rem 1rem', background: 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontSize: '0.875rem' }}
-                                            className="hover:bg-gray-700"
+                                            style={{
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '0.75rem',
+                                                width: '100%',
+                                                textAlign: 'left',
+                                                padding: '0.5rem 0.75rem',
+                                                background: 'transparent',
+                                                border: 'none',
+                                                color: '#E0E0E0',
+                                                cursor: 'pointer',
+                                                fontSize: '0.875rem',
+                                                borderRadius: '4px',
+                                                transition: 'background 0.2s'
+                                            }}
+                                            onMouseEnter={(e) => e.target.style.background = 'rgba(255,255,255,0.1)'}
+                                            onMouseLeave={(e) => e.target.style.background = 'transparent'}
                                         >
-                                            🖼️ Replace Image
+                                            <ImageIcon size={16} />
+                                            Replace Image
                                         </button>
                                     )}
 
                                     {(contextMenu.target.isVideo || contextMenu.target.tagName === 'VIDEO') && (
                                         <button
                                             onClick={handleReplaceVideoClick}
-                                            style={{ display: 'block', width: '100%', textAlign: 'left', padding: '0.5rem 1rem', background: 'transparent', border: 'none', color: 'var(--text-primary)', cursor: 'pointer', fontSize: '0.875rem' }}
-                                            className="hover:bg-gray-700"
+                                            style={{
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '0.75rem',
+                                                width: '100%',
+                                                textAlign: 'left',
+                                                padding: '0.5rem 0.75rem',
+                                                background: 'transparent',
+                                                border: 'none',
+                                                color: '#E0E0E0',
+                                                cursor: 'pointer',
+                                                fontSize: '0.875rem',
+                                                borderRadius: '4px',
+                                                transition: 'background 0.2s'
+                                            }}
+                                            onMouseEnter={(e) => e.target.style.background = 'rgba(255,255,255,0.1)'}
+                                            onMouseLeave={(e) => e.target.style.background = 'transparent'}
                                         >
-                                            🎥 Replace Video
+                                            <Play size={16} />
+                                            Replace Video
                                         </button>
                                     )}
+
                                 </div>
                             )}
 

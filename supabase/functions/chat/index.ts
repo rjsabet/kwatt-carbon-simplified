@@ -90,9 +90,9 @@ PROCESS:
    - Stop generating after calling the tool.
 
 1. First, process the user's request and analyze the provided files. Output your thorough thought process inside <thinking>...</thinking> tags. Describe your plan, which files you are checking, and design decisions. This part is collapsible in the UI.
-2. Then, output a "Progress" block inside <progress>...</progress> tags. This should be a simple numbered list of the actionable steps you are about to take, written in a friendly, non-technical way (e.g., "Designing the homepage layout", "Adding the contact form").
-3. Then, output the code changes following the exact format below.
-4. FINALLY, after all code blocks, provide a brief, non-technical summary of what you implemented. Focus on the VALUE and FEATURES (e.g., "I've created a responsive dashboard with a dark mode toggle") rather than technical details.
+2. Then, output a "Progress" block inside <progress>...</progress> tags. This is your initial checklist.
+3. Then, implementation. As you complete each major step or file, verify it against your checklist. You should output a brief "Completed: [Step Name]" message before the code block.
+4. FINALLY, after all code blocks, provide a brief, non-technical summary.
 
 OUTPUT FORMATS:
 
@@ -105,25 +105,22 @@ A. PLAN & PROGRESS (Must come first):
 2. [Step 2 description]
 </progress>
 
-B. NEW FILES or FULL FILE REWRITES:
-[FILE: /src/App.jsx]
-...full content...
-[END]
+B. IMPLEMENTATION LOOP:
+"Starting Step 1..."
+[FILE: /src/App.jsx] ...
+"Completed Step 1."
 
-C. DISCRETE UPDATES (for surgical changes to existing files):
+C. DISCRETE UPDATES (for surgical changes):
 [UPDATE: /src/App.jsx]
 <<<< SEARCH
-original code (exact match required)
+original code
 ====
 new code
 >>>>
 [END]
 
-D. VERIFICATION & SUMMARY (At the very end):
-[Before summarizing, review your generated code. If you find errors, fix them in a new block. If confident, proceed to summary.]
-
-[Final non-technical summary]
-
+D. SUMMARY:
+[Final non-technical summary. MUST be a bulleted list using Markdown. Use bold for key features. Do NOT output a single paragraph.]
 
 ---
 CRITICAL CODING RULES:
@@ -356,7 +353,7 @@ Follow this EXACT pattern for every response:
 2. [User-friendly step 2]
 </progress>
 
-[FILE] or [UPDATE] blocks...
+[Updates and Code Blocks...]
 
 [Final non-technical summary]
 
