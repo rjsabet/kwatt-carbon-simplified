@@ -20,186 +20,177 @@ import { DatabaseConnectionModal } from '../components/DatabaseConnectionModal';
 import { loadStarter } from '../utils/starterLoader';
 
 // INJECTED SCRIPT FOR PREVIEW INTERACTIVITY
-const PREVIEW_TOOLS_CODE = `
-(function() {
-    // console.log('[PreviewTools] Initializing...');
+const getPreviewToolsCode = (enabled) => `
+    (function() {
+        // Prevent duplicate injection
+        if (window.__PREVIEW_TOOLS_INJECTED) {
+             // If injection happened, checking if we need to update highlights is tricky.
+             // But our logic separates core and highlights. 
+             // Ideally we run the highlight part every time.
+        } else {
+             window.__PREVIEW_TOOLS_INJECTED = true;
+        }
 
-    // Helper to safely serialize any value to a string (prevents DataCloneError)
-    function safeStringify(value) {
-        try {
-            if (value === null) return 'null';
-            if (value === undefined) return 'undefined';
-            if (typeof value === 'string') return value;
-            if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-            if (value instanceof Error) return value.message || value.toString();
-            if (typeof value === 'object') {
-                // Avoid circular references
-                try {
-                    return JSON.stringify(value, (key, val) => {
-                        if (typeof val === 'function') return '[Function]';
-                        if (val instanceof Error) return val.message;
-                        if (val instanceof HTMLElement) return val.tagName;
-                        return val;
-                    }, 2);
-                } catch (e) {
-                    return String(value);
+        // Helper to safely serialize
+        function safeStringify(value) {
+            try {
+                if (value === null) return 'null';
+                if (value === undefined) return 'undefined';
+                if (typeof value === 'string') return value;
+                if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+                if (value instanceof Error) return value.message || value.toString();
+                if (typeof value === 'object') {
+                    try {
+                        return JSON.stringify(value, (key, val) => {
+                            if (typeof val === 'function') return '[Function]';
+                            if (val instanceof Error) return val.message;
+                            if (val instanceof HTMLElement) return val.tagName;
+                            return val;
+                        }, 2);
+                    } catch (e) {
+                         return String(value);
+                    }
                 }
-            }
-            return String(value);
-        } catch (e) {
-            return '[Unserializable]';
-        }
-    }
-
-    // Helper to safely post message (prevents DataCloneError)
-    function safePostMessage(data) {
-        try {
-            // Create a clean, cloneable object
-            const cleanData = JSON.parse(JSON.stringify(data));
-            window.parent.postMessage(cleanData, '*');
-        } catch (e) {
-            // If JSON serialization fails, send a simplified version
-            window.parent.postMessage({
-                type: data.type || 'UNKNOWN',
-                message: safeStringify(data.message || data)
-            }, '*');
-        }
-    }
-
-    // List of error patterns to ignore (common benign errors)
-    const ignoredErrors = [
-        'ResizeObserver loop',
-        'Script error',
-        'Loading chunk',
-        'dynamically imported module',
-        'Failed to fetch',
-        'Permission policy',
-        'Fullscreen',
-        'allow-presentation',
-        'allowfullscreen',
-        'sandpack.codesandbox.io',
-        'ChunkLoadError',
-        'Network Error',
-        'CORS',
-        'blocked by CORS',
-        'crossorigin',
-        'third-party cookie'
-    ];
-
-    function shouldIgnoreError(message) {
-        if (!message) return false;
-        return ignoredErrors.some(pattern => message.includes(pattern));
-    }
-
-    // [AGENT_CAPABILITIES] Error Capturing
-    const originalError = console.error;
-    console.error = function(...args) {
-        originalError.apply(console, args);
-        // Safely convert all args to strings to avoid DataCloneError
-        const message = args.map(a => safeStringify(a)).join(' ');
-        // Filter out common benign errors
-        if (shouldIgnoreError(message)) return;
-        safePostMessage({
-            type: 'PREVIEW_ERROR',
-            message: message
-        });
-    };
-
-    window.onerror = function(msg, url, line, col, error) {
-        const message = safeStringify(msg);
-        // Filter out common benign errors
-        if (shouldIgnoreError(message)) return;
-        safePostMessage({
-            type: 'PREVIEW_ERROR',
-            message: message
-        });
-    };
-
-    // Also catch unhandled promise rejections
-    window.onunhandledrejection = function(event) {
-        const message = 'Unhandled Promise: ' + safeStringify(event.reason);
-        // Filter out common benign errors
-        if (shouldIgnoreError(message)) return;
-        safePostMessage({
-            type: 'PREVIEW_ERROR',
-            message: message
-        });
-    };
-
-    // Helper to find React Component name (best effort)
-    function getComponentName(element) {
-        // React internal fiber key usually starts with __reactFiber
-        const key = Object.keys(element).find(k => k.startsWith('__reactFiber'));
-        if (key && element[key]) {
-            const fiber = element[key];
-            if (fiber.type && typeof fiber.type === 'function') {
-                return fiber.type.name;
-            }
-            if (fiber.type && typeof fiber.type === 'string') {
-                return fiber.type;
+                return String(value);
+            } catch (e) {
+                return '[Unserializable]';
             }
         }
-        return element.tagName.toLowerCase();
-    }
 
-    document.addEventListener('contextmenu', (e) => {
-        // We want to control the right click
-        e.preventDefault();
-
-        const target = e.target;
-
-        // Gather info - use primitives only to avoid DataCloneError
-        const info = {
-            type: 'PREVIEW_CONTEXT_MENU',
-            x: e.clientX,
-            y: e.clientY,
-            tagName: target.tagName || '',
-            src: (target.src || target.currentSrc || ''),
-            text: (target.innerText || '').slice(0, 50),
-            html: (target.outerHTML || '').slice(0, 500), // Limit size to prevent issues
-            componentName: getComponentName(target) || '',
-            isImage: target.tagName === 'IMG' || !!(target.style && target.style.backgroundImage),
-            isVideo: target.tagName === 'VIDEO',
-        };
-
-        // Send to parent using safe method
-        safePostMessage(info);
-    });
-
-    // Listen for highlights from parent? (Optional advanced: highlighting)
-    // Styles for highlighter
-    const style = document.createElement('style');
-    style.textContent = \`
-        .preview-highlight {
-            outline: 2px solid #3b82f6 !important;
-            box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.3) !important;
-            cursor: crosshair !important;
-            z-index: 99999 !important;
+        // Helper to safely post message
+        function safePostMessage(data) {
+            try {
+                const cleanData = JSON.parse(JSON.stringify(data));
+                window.parent.postMessage(cleanData, '*');
+            } catch (e) {
+                window.parent.postMessage({
+                    type: data.type || 'UNKNOWN',
+                    message: safeStringify(data.message || data)
+                }, '*');
+            }
         }
-    \`;
-    document.head.appendChild(style);
 
-    // Simple Auto-Highlighter
-    let currentHighlight = null;
+        // Error Capture Setup (Run once usually, but re-adding listeners is generally safe if they are identical refs, but anonymous functions are not)
+        // We should guard these.
+        if (!window.__PREVIEW_LISTENERS_ADDED) {
+             window.__PREVIEW_LISTENERS_ADDED = true;
+             
+             // Ignored Errors
+             const ignoredErrors = [
+                'ResizeObserver loop', 'Script error', 'Loading chunk', 'dynamically imported module',
+                'Failed to fetch', 'Permission policy', 'Fullscreen', 'allow-presentation',
+                'allowfullscreen', 'sandpack.codesandbox.io', 'ChunkLoadError', 'Network Error',
+                'CORS', 'blocked by CORS', 'crossorigin', 'third-party cookie'
+            ];
 
-    document.addEventListener('mouseover', (e) => {
-        if (currentHighlight && currentHighlight !== e.target) {
-            currentHighlight.classList.remove('preview-highlight');
-        }
-        currentHighlight = e.target;
-        // Don't highlight body or html to avoid clutter
-        if (currentHighlight !== document.body && currentHighlight !== document.documentElement) {
-            currentHighlight.classList.add('preview-highlight');
-        }
-    });
+             function shouldIgnoreError(message) {
+                if (!message) return false;
+                return ignoredErrors.some(pattern => message.includes(pattern));
+             }
 
-    document.addEventListener('mouseout', (e) => {
-        if (currentHighlight) {
-            currentHighlight.classList.remove('preview-highlight');
-            currentHighlight = null;
+             const originalError = console.error;
+             window.addEventListener('error', (event) => {
+                if (shouldIgnoreError(event.message)) return;
+                safePostMessage({
+                    type: 'PREVIEW_ERROR',
+                    message: event.message || 'Unknown error',
+                    filename: event.filename,
+                    lineno: event.lineno
+                });
+             });
+
+             console.error = (...args) => {
+                const msg = args.join(' ');
+                if (!shouldIgnoreError(msg)) {
+                    originalError.apply(console, args);
+                    safePostMessage({
+                        type: 'PREVIEW_CONSOLE_ERROR',
+                        message: args.map(a => safeStringify(a)).join(' ')
+                    });
+                } else {
+                    originalError.apply(console, args);
+                }
+             };
+
+             // Context Menu
+             document.addEventListener('contextmenu', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                
+                const target = e.target;
+                const getComponentName = (el) => {
+                    if (!el) return null;
+                    if (el.getAttribute('data-component')) return el.getAttribute('data-component');
+                    const key = Object.keys(el).find(k => k.startsWith('__reactFiber'));
+                    if (key) {
+                        const fiber = el[key];
+                        if (fiber && fiber.type) {
+                             if (typeof fiber.type === 'string') return fiber.type;
+                             if (typeof fiber.type === 'function') return fiber.type.name;
+                        }
+                    }
+                    return getComponentName(el.parentElement);
+                };
+
+                const info = {
+                    type: 'PREVIEW_CONTEXT_MENU',
+                    x: e.clientX,
+                    y: e.clientY,
+                    tagName: target.tagName || '',
+                    src: (target.src || target.currentSrc || ''),
+                    text: (target.innerText || '').slice(0, 50),
+                    html: (target.outerHTML || '').slice(0, 500),
+                    componentName: getComponentName(target) || '',
+                    isImage: target.tagName === 'IMG' || !!(target.style && target.style.backgroundImage),
+                    isVideo: target.tagName === 'VIDEO',
+                };
+                safePostMessage(info);
+             });
         }
-    });
-})();
+
+        // Highlight Logic (runs every injection to enable/disable)
+        if (window.__CLEANUP_HIGHLIGHTS) {
+            window.__CLEANUP_HIGHLIGHTS();
+            window.__CLEANUP_HIGHLIGHTS = null;
+        }
+
+` + `
+        const ENABLE_HIGHLIGHTS = ${enabled};
+` + `
+        if (ENABLE_HIGHLIGHTS) {
+            const style = document.createElement('style');
+            style.textContent = '.preview-highlight { outline: 2px solid #3b82f6 !important; box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.3) !important; cursor: crosshair !important; z-index: 99999 !important; }';
+            document.head.appendChild(style);
+
+            let currentHighlight = null;
+            const handleMouseOver = (e) => {
+                if (currentHighlight && currentHighlight !== e.target) {
+                    currentHighlight.classList.remove('preview-highlight');
+                }
+                currentHighlight = e.target;
+                if (currentHighlight !== document.body && currentHighlight !== document.documentElement) {
+                    currentHighlight.classList.add('preview-highlight');
+                }
+            };
+            const handleMouseOut = (e) => {
+                if (currentHighlight) {
+                    currentHighlight.classList.remove('preview-highlight');
+                    currentHighlight = null;
+                }
+            };
+
+            document.addEventListener('mouseover', handleMouseOver);
+            document.addEventListener('mouseout', handleMouseOut);
+
+            window.__CLEANUP_HIGHLIGHTS = () => {
+                document.removeEventListener('mouseover', handleMouseOver);
+                document.removeEventListener('mouseout', handleMouseOut);
+                if (style.parentNode) style.parentNode.removeChild(style);
+                const active = document.querySelector('.preview-highlight');
+                if (active) active.classList.remove('preview-highlight');
+            };
+        }
+    })();
 `;
 
 const PROJECT_IDEAS = [
@@ -242,6 +233,9 @@ export function Editor() {
     // Chat State
     const [input, setInput] = useState('');
     const [targetedElement, setTargetedElement] = useState(null); // { tagName, html, ... }
+    const [showTargetOutlines, setShowTargetOutlines] = useState(true);
+    const [showTargetTooltip, setShowTargetTooltip] = useState(false);
+    const targetTooltipRef = useRef(null);
     const [messages, setMessages] = useState([
         { role: 'assistant', content: 'System initialized. Ready to build. describe your project requirements.' }
     ]);
@@ -1504,6 +1498,12 @@ export default function App() {
                 const isProgressCircle = e.target.closest('[data-progress-circle]');
                 if (!isProgressCircle) {
                     setShowTokenTooltip(false);
+                }
+            }
+            if (targetTooltipRef.current && !targetTooltipRef.current.contains(e.target)) {
+                const isTargetIcon = e.target.closest('[data-target-icon]');
+                if (!isTargetIcon) {
+                    setShowTargetTooltip(false);
                 }
             }
         };
@@ -3050,6 +3050,91 @@ export default function App() {
 
                             {/* Right Side: Token & Send */}
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                {/* Target Toggle Icon */}
+                                <div
+                                    data-target-icon
+                                    style={{
+                                        position: 'relative',
+                                        width: '28px',
+                                        height: '28px',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        cursor: 'pointer',
+                                        color: showTargetOutlines ? 'var(--text-primary)' : 'var(--text-muted)'
+                                    }}
+                                    onClick={() => setShowTargetTooltip(!showTargetTooltip)}
+                                    title="Target Settings"
+                                >
+                                    <div style={{ opacity: showTargetOutlines ? 1 : 0.6, display: 'flex' }}>
+                                        <Crosshair size={18} />
+                                    </div>
+
+                                    {/* Target Settings Tooltip */}
+                                    {showTargetTooltip && (
+                                        <div
+                                            ref={targetTooltipRef}
+                                            style={{
+                                                position: 'absolute',
+                                                bottom: '100%',
+                                                right: '-10px',
+                                                marginBottom: '10px',
+                                                background: '#252525',
+                                                border: '1px solid var(--border-primary)',
+                                                borderRadius: '8px',
+                                                padding: '0.75rem',
+                                                width: '220px',
+                                                boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                                                zIndex: 1000,
+                                                cursor: 'default'
+                                            }}
+                                            onClick={(e) => e.stopPropagation()}
+                                        >
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
+                                                <div style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)' }}>Target Mode</div>
+                                                <button
+                                                    onClick={(e) => { e.stopPropagation(); setShowTargetTooltip(false); }}
+                                                    style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0', display: 'flex' }}
+                                                >
+                                                    <X size={14} />
+                                                </button>
+                                            </div>
+                                            <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.75rem', lineHeight: '1.4' }}>
+                                                Right-click any element in the preview to target it. Toggle visual highlighting below.
+                                            </div>
+
+                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid var(--border-primary)', paddingTop: '0.75rem' }}>
+                                                <span style={{ fontSize: '0.8rem', color: 'var(--text-primary)' }}>Visual Highlights</span>
+                                                <div
+                                                    style={{
+                                                        width: '36px',
+                                                        height: '20px',
+                                                        background: showTargetOutlines ? 'var(--accent-primary)' : '#444',
+                                                        borderRadius: '10px',
+                                                        position: 'relative',
+                                                        cursor: 'pointer',
+                                                        transition: 'background 0.2s'
+                                                    }}
+                                                    onClick={() => setShowTargetOutlines(!showTargetOutlines)}
+                                                >
+                                                    <div style={{
+                                                        width: '16px',
+                                                        height: '16px',
+                                                        background: 'white',
+                                                        borderRadius: '50%',
+                                                        position: 'absolute',
+                                                        top: '2px',
+                                                        left: showTargetOutlines ? '18px' : '2px',
+                                                        transition: 'left 0.2s',
+                                                        boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
+                                                    }} />
+                                                </div>
+                                            </div>
+                                            <div style={{ position: 'absolute', bottom: '-6px', right: '18px', width: '12px', height: '12px', background: '#252525', borderBottom: '1px solid var(--border-primary)', borderRight: '1px solid var(--border-primary)', transform: 'rotate(45deg)' }}></div>
+                                        </div>
+                                    )}
+                                </div>
+
                                 {/* Token Usage Indicator */}
                                 <div
                                     data-progress-circle
@@ -3537,7 +3622,7 @@ export default function App() {
                                     }, {});
 
                                     // Inject Preview Tools
-                                    mappedFiles['/src/preview-tools.js'] = PREVIEW_TOOLS_CODE;
+                                    mappedFiles['/src/preview-tools.js'] = getPreviewToolsCode(showTargetOutlines);
 
                                     // 2. Scaffolding Defaults
                                     const hasApp = mappedFiles['/src/App.jsx'] || mappedFiles['/src/App.js'] || mappedFiles['/src/App.tsx'];
