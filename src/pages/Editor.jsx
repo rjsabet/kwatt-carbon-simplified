@@ -189,6 +189,108 @@ const getPreviewToolsCode = (enabled) => `
                 const active = document.querySelector('.preview-highlight');
                 if (active) active.classList.remove('preview-highlight');
             };
+
+            // TEXT EDITING FUNCTIONALITY
+            const EDITABLE_TAGS = ['H1','H2','H3','H4','H5','H6','P','SPAN','A','BUTTON','LABEL','LI','TD','TH'];
+            let currentlyEditing = null;
+            let originalText = '';
+
+            const handleTextClick = (e) => {
+                const target = e.target;
+
+                // Only edit text elements
+                if (!EDITABLE_TAGS.includes(target.tagName)) return;
+
+                // Skip if element contains complex children (images, SVGs, videos)
+                if (target.children.length > 0 && target.querySelector('img,svg,video')) return;
+
+                // Skip if already editing this element
+                if (currentlyEditing === target) return;
+
+                // Commit any previous edit first
+                if (currentlyEditing) {
+                    commitTextEdit(currentlyEditing);
+                }
+
+                e.preventDefault();
+                e.stopPropagation();
+
+                // Store original text
+                originalText = target.innerText;
+                currentlyEditing = target;
+
+                // Make editable with visual feedback
+                target.contentEditable = 'true';
+                target.style.outline = '2px solid #22c55e';
+                target.style.outlineOffset = '2px';
+                target.focus();
+
+                // Select all text for easy replacement
+                const range = document.createRange();
+                range.selectNodeContents(target);
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+            };
+
+            const commitTextEdit = (element) => {
+                if (!element) return;
+
+                const newText = element.innerText.trim();
+                element.contentEditable = 'false';
+                element.style.outline = '';
+                element.style.outlineOffset = '';
+
+                // Only send if text actually changed and is not empty
+                if (newText !== originalText && newText.length > 0) {
+                    safePostMessage({
+                        type: 'PREVIEW_TEXT_EDIT',
+                        originalText: originalText,
+                        newText: newText,
+                        tagName: element.tagName
+                    });
+                }
+
+                currentlyEditing = null;
+                originalText = '';
+            };
+
+            // Event handlers for text editing
+            const handleTextBlur = (e) => {
+                if (currentlyEditing && e.target === currentlyEditing) {
+                    commitTextEdit(currentlyEditing);
+                }
+            };
+
+            const handleTextKeydown = (e) => {
+                if (e.key === 'Enter' && !e.shiftKey && currentlyEditing) {
+                    e.preventDefault();
+                    commitTextEdit(currentlyEditing);
+                }
+                if (e.key === 'Escape' && currentlyEditing) {
+                    // Cancel edit - restore original text
+                    currentlyEditing.innerText = originalText;
+                    commitTextEdit(currentlyEditing);
+                }
+            };
+
+            document.addEventListener('click', handleTextClick);
+            document.addEventListener('blur', handleTextBlur, true);
+            document.addEventListener('keydown', handleTextKeydown);
+
+            // Extend cleanup to include text editing handlers
+            const originalCleanup = window.__CLEANUP_HIGHLIGHTS;
+            window.__CLEANUP_HIGHLIGHTS = () => {
+                if (originalCleanup) originalCleanup();
+                document.removeEventListener('click', handleTextClick);
+                document.removeEventListener('blur', handleTextBlur, true);
+                document.removeEventListener('keydown', handleTextKeydown);
+                if (currentlyEditing) {
+                    currentlyEditing.contentEditable = 'false';
+                    currentlyEditing.style.outline = '';
+                    currentlyEditing.style.outlineOffset = '';
+                }
+            };
         }
     })();
 `;
@@ -260,6 +362,7 @@ export function Editor() {
     const [chatMode, setChatMode] = useState('planning'); // 'planning' | 'fast'
     const [isModeDropdownOpen, setIsModeDropdownOpen] = useState(false);
     const [showTokenTooltip, setShowTokenTooltip] = useState(false);
+    const [showImagePopup, setShowImagePopup] = useState(false);
 
     // Two-Phase Generation State
     const [pendingPlan, setPendingPlan] = useState(null);
@@ -272,6 +375,7 @@ export function Editor() {
     const [contextMenu, setContextMenu] = useState(null);
     const contextMenuRef = useRef(null);
     const tokenTooltipRef = useRef(null);
+    const imagePopupRef = useRef(null);
     const hiddenFileInputRef = useRef(null);
     const messagesEndRef = useRef(null);
     const chatContainerRef = useRef(null); // Ref for the scrollable container
@@ -484,6 +588,21 @@ export function Editor() {
         }, 3000);
         return () => clearInterval(interval);
     }, [hasStarted]);
+
+    // Show image tooltip on first visit (only in intro mode)
+    useEffect(() => {
+        if (hasStarted) return;
+        const hasSeenTip = localStorage.getItem('carbon_image_tip_seen');
+        if (!hasSeenTip) {
+            const timer = setTimeout(() => setShowImagePopup(true), 1500);
+            return () => clearTimeout(timer);
+        }
+    }, [hasStarted]);
+
+    const handleDismissImagePopup = () => {
+        setShowImagePopup(false);
+        localStorage.setItem('carbon_image_tip_seen', 'true');
+    };
 
     // Fetch initial state
     useEffect(() => {
@@ -1396,6 +1515,44 @@ export default function App() {
         return summary;
     };
 
+    // Handle inline text edits from preview iframe
+    const handleInlineTextEdit = (originalText, newText) => {
+        if (originalText === newText) return;
+
+        const jsxExtensions = ['.jsx', '.js', '.tsx'];
+        let updated = false;
+
+        setFiles(prev => {
+            const newFiles = prev.map(file => {
+                if (!jsxExtensions.some(ext => file.path.endsWith(ext))) return file;
+
+                const content = file.content;
+
+                // Escape special regex characters in original text
+                const escapedOriginal = originalText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+                // Pattern: Match text between > and < (JSX text content)
+                const pattern = new RegExp(`(>\\s*)${escapedOriginal}(\\s*<)`, 'g');
+
+                if (pattern.test(content)) {
+                    updated = true;
+                    return {
+                        ...file,
+                        content: content.replace(new RegExp(`(>\\s*)${escapedOriginal}(\\s*<)`, 'g'), `$1${newText}$2`)
+                    };
+                }
+                return file;
+            });
+
+            if (updated) {
+                // Auto-save to database
+                saveFilesToDB(newFiles);
+            }
+
+            return newFiles;
+        });
+    };
+
     // --- PREVIEW INTERACTIVITY HANDLERS ---
 
     useEffect(() => {
@@ -1407,6 +1564,11 @@ export default function App() {
                     y: data.y,
                     target: data
                 });
+            }
+
+            // Handle inline text edits from preview
+            if (data && data.type === 'PREVIEW_TEXT_EDIT') {
+                handleInlineTextEdit(data.originalText, data.newText);
             }
 
             // [AGENT_CAPABILITIES] Handle Preview Errors
@@ -1506,6 +1668,13 @@ export default function App() {
                     setShowTargetTooltip(false);
                 }
             }
+            if (imagePopupRef.current && !imagePopupRef.current.contains(e.target)) {
+                const isImageIcon = e.target.closest('[data-image-upload-icon]');
+                if (!isImageIcon) {
+                    setShowImagePopup(false);
+                    localStorage.setItem('carbon_image_tip_seen', 'true');
+                }
+            }
         };
         window.addEventListener('click', handleClick);
         return () => window.removeEventListener('click', handleClick);
@@ -1592,8 +1761,13 @@ export default function App() {
         // Store compressed image in project files
         updateFile(assetPath, compressedBase64);
 
-        // Replace the src attribute in the code
-        replaceAttributeInCode(contextMenu.target.src, compressedBase64);
+        // Replace the src attribute in the code (pass asset path, not base64)
+        const success = replaceAttributeInCode(contextMenu.target.src, assetPath);
+
+        if (!success) {
+            // Fallback to AI prompt if auto-replace fails
+            setInput(`Replace the image at "${contextMenu.target.src}" with the new image at ${assetPath}`);
+        }
 
         setContextMenu(null);
 
@@ -1609,67 +1783,57 @@ export default function App() {
         }
     };
 
-    // Naive code replacement (Assistant is better at this, but for direct interaction we try regex)
-    // This is "Hardcoded" as requested.
-    const replaceAttributeInCode = (oldSrc, newSrc) => {
-        // We need to find the file containing this src.
-        // Identify file? Hard without source map.
-        // We'll iterate through JS/JSX files.
-        let updated = false;
+    // Direct code replacement for image/video src attributes
+    const replaceAttributeInCode = (oldSrc, newAssetPath) => {
+        const jsxExtensions = ['.jsx', '.js', '.tsx', '.html', '.css'];
+        let filesUpdated = false;
 
-        // Sanitize newSrc if it's a URL to avoid breaking quotes
-        // If it's data URI, it's safeish.
+        // Extract just the filename from oldSrc for matching
+        // oldSrc might be: "http://localhost:3000/public/old.png" or "/public/old.png" or "old.png"
+        const oldFilename = oldSrc.split('/').pop().split('?')[0];
+        if (!oldFilename) return false;
 
-        // We assume oldSrc might be fully qualified http://localhost... or relative.
-        // We match loosely?
-        // Easiest: Ask AI to do it?
-        // User asked: "select to add an image ... (which gets stored in an asset folder ... This should open up an image upload) or a video ... (which is hardcoded of course)".
-        // "Hardcoded of course" implies modifying the code.
+        const escapedFilename = oldFilename.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-        // Strategy: AI Agent "Action".
-        // Instead of regex hacking, let's construct a prompt to the AI!
-        // "The user uploaded an image to replace the one at '${oldSrc}'. Please update the code to use the new image."
-        // AND we give the image data?
+        setFiles(prev => {
+            const newFiles = prev.map(file => {
+                if (!jsxExtensions.some(ext => file.path.endsWith(ext))) return file;
 
-        // If we want "Asset Folder", we should save the file.
-        // Let's manually save the file to `files` state as `/src/assets/img.png` (Base64 content? No, Sandpack needs special handling for binary).
-        // For Sandpack, we can use the data:image string as the file content if we treat it as an import?
-        // Actually, Sandpack supports static file serving if we configure it right, but standard template might not.
+                let content = file.content;
+                let modified = false;
 
-        // Alternative: Use Data URI in `src` directly.
-        // If I ask AI to do it, it's safer.
+                // Pattern 1: src attribute (handles src="path" and src='path')
+                const srcPattern = new RegExp(`(src=["'])([^"']*${escapedFilename})(["'])`, 'g');
+                if (srcPattern.test(content)) {
+                    content = content.replace(new RegExp(`(src=["'])([^"']*${escapedFilename})(["'])`, 'g'), `$1${newAssetPath}$3`);
+                    modified = true;
+                }
 
-        const timestamp = Date.now();
-        const assetName = contextMenu.target.isImage ? `image_${timestamp}.png` : `video_${timestamp}.mp4`;
+                // Pattern 2: background-image url (handles url("path"), url('path'), url(path))
+                const bgPattern = new RegExp(`(url\\(["']?)([^"')]*${escapedFilename})(["']?\\))`, 'g');
+                if (bgPattern.test(content)) {
+                    content = content.replace(new RegExp(`(url\\(["']?)([^"')]*${escapedFilename})(["']?\\))`, 'g'), `$1${newAssetPath}$3`);
+                    modified = true;
+                }
 
-        // Construct a message to the AI
-        const prompt = contextMenu.target.isImage
-            ? `I want to replace the image (src="${contextMenu.target.src}") with this new image. Please save it to /public/${assetName} and update the code to import and use it.`
-            : `I want to replace the video (src="${contextMenu.target.src}") with this link: "${newSrc}". Update the code.`;
+                if (modified) {
+                    filesUpdated = true;
+                    return { ...file, content };
+                }
+                return file;
+            });
 
-        // If image, we need to provide the image data to the AI?
-        // Or we just "upload" it to the virtual FS and tell AI it's there.
-        if (contextMenu.target.isImage) {
-            // We can add the file ourselves
-            // But Sandpack needs it to be in `files`.
-            // Update local state
-            const assetPath = `/public/${assetName}`;
-            updateFile(assetPath, newSrc); // newSrc is Base64 here
-        }
+            if (filesUpdated) {
+                // Auto-save to database
+                saveFilesToDB(newFiles);
+                // Force preview refresh
+                setPreviewKey(k => k + 1);
+            }
 
-        // Send message to AI
-        setInput(prompt);
-        // Auto send?
-        // handleSend(); // Maybe let user confirm?
-        // User requirements: "Gets stored in an asset folder... hardcoded".
-        // Let's populate input and let user hit send, or auto-send.
-        // "This should open up an image upload (which gets stored...)"
-        // It implies the action happens.
+            return newFiles;
+        });
 
-        // Let's just update prompt and let user confirm/refine.
-        // It's safer.
-        // Or I can trigger `handleSend` if I'm confident.
-        // Let's just put it in input.
+        return filesUpdated;
     };
 
 
@@ -2935,15 +3099,20 @@ export default function App() {
                             {/* Left Side: Image Upload & Mode Selector */}
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                 {/* Image Upload Button */}
-                                <label style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    padding: '0.5rem',
-                                    color: 'var(--text-muted)',
-                                    cursor: 'pointer',
-                                    borderRadius: '6px'
-                                }} className="hover:bg-gray-800">
+                                <label
+                                    data-image-upload-icon
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        padding: '0.5rem',
+                                        color: 'var(--text-muted)',
+                                        cursor: 'pointer',
+                                        borderRadius: '6px',
+                                        position: 'relative'
+                                    }}
+                                    className="hover:bg-gray-800"
+                                >
                                     <input
                                         type="file"
                                         accept="image/*"
@@ -2966,6 +3135,56 @@ export default function App() {
                                         style={{ display: 'none' }}
                                     />
                                     <ImageIcon size={20} />
+
+                                    {/* Image Reference Popup - Only in intro mode */}
+                                    {!hasStarted && showImagePopup && (
+                                        <div
+                                            ref={imagePopupRef}
+                                            style={{
+                                                position: 'absolute',
+                                                bottom: '100%',
+                                                left: '50%',
+                                                transform: 'translateX(-50%)',
+                                                marginBottom: '12px',
+                                                background: '#252525',
+                                                border: '1px solid var(--border-primary)',
+                                                borderRadius: '8px',
+                                                padding: '0.75rem',
+                                                width: '280px',
+                                                boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+                                                zIndex: 1000
+                                            }}
+                                            onClick={(e) => e.stopPropagation()}
+                                        >
+                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '0.5rem' }}>
+                                                <span style={{ fontSize: '0.85rem', fontWeight: '600', color: 'var(--text-primary)' }}>
+                                                    Add Reference Images
+                                                </span>
+                                                <button
+                                                    onClick={(e) => { e.stopPropagation(); handleDismissImagePopup(); }}
+                                                    style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: 0, display: 'flex' }}
+                                                >
+                                                    <X size={14} />
+                                                </button>
+                                            </div>
+                                            <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', lineHeight: '1.5', margin: 0 }}>
+                                                Reference images or brand sheets in PNG or JPEG format can help us tailor your request.
+                                            </p>
+                                            {/* Arrow pointing down to icon */}
+                                            <div style={{
+                                                position: 'absolute',
+                                                bottom: '-6px',
+                                                left: '50%',
+                                                marginLeft: '-6px',
+                                                width: '12px',
+                                                height: '12px',
+                                                background: '#252525',
+                                                borderBottom: '1px solid var(--border-primary)',
+                                                borderRight: '1px solid var(--border-primary)',
+                                                transform: 'rotate(45deg)'
+                                            }} />
+                                        </div>
+                                    )}
                                 </label>
 
                                 {/* Mode Selector */}
@@ -3258,6 +3477,15 @@ export default function App() {
                         </div>
                     </div>
                 </div>
+
+                {/* AI Disclaimer - Only in intro mode */}
+                {!hasStarted && (
+                    <div style={{ textAlign: 'center', padding: '0.75rem 1rem', marginTop: '0.5rem' }}>
+                        <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', opacity: 0.7 }}>
+                            AI can make mistakes, double check all information.
+                        </span>
+                    </div>
+                )}
 
                 {/* Intro Spacer Bottom */}
                 {!hasStarted && <div style={{ flex: 1.5 }} />}
