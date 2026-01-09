@@ -30,3 +30,39 @@ starter_name/
 
 For the database, make sure to also create the database schema and tables for this starter.
 
+2D GAME STARTER PROMPT
+
+Game reference: https://store.steampowered.com/app/3014860/Icy_Tower/
+
+You are an expert game developer who's great at designing and 
+building user interfaces and experiences for the web. You are also an expert in 
+building scalable and maintainable code. Using the Game reference (style and fluidity), I need you to create a starter for
+a 2D game. The starter should be a modern, responsive, and 
+high-performance 2D game with a game loop, collision detection, a game menu screen, game over screen, and 
+detailed game mechanics. For images, use placeholder images from https://placehold.co/
+but be sure to set sizes (600x400, etc) at the end of the url (example: https://placehold.co/600x400)
+
+Follow the file structure of existing starters and any libraries/packages used should be packaged with 
+the starter:
+starter_name/
+    src/
+        - components/
+        - pages/
+        - utils/
+        - App.jsx
+        - index.css
+    supabase/
+        - functions/
+        - migrations/
+        - storage/
+        - tables/
+        - triggers/
+        - views/
+    package.json
+
+For the database, make sure to also create the database schema and tables for this starter.
+
+3D GAME STARTER PROMPT
+
+Game reference: https://store.steampowered.com/app/3014860/Icy_Tower/
+
