@@ -3143,8 +3143,8 @@ export default function App() {
                                             style={{
                                                 position: 'absolute',
                                                 bottom: '100%',
-                                                left: '50%',
-                                                transform: 'translateX(-50%)',
+                                                left: isMobile ? '0' : '50%',
+                                                transform: isMobile ? 'none' : 'translateX(-50%)',
                                                 marginBottom: '12px',
                                                 background: '#252525',
                                                 border: '1px solid var(--border-primary)',
@@ -3174,8 +3174,8 @@ export default function App() {
                                             <div style={{
                                                 position: 'absolute',
                                                 bottom: '-6px',
-                                                left: '50%',
-                                                marginLeft: '-6px',
+                                                left: isMobile ? '23px' : '50%',
+                                                marginLeft: isMobile ? '0' : '-6px',
                                                 width: '12px',
                                                 height: '12px',
                                                 background: '#252525',
@@ -3319,7 +3319,7 @@ export default function App() {
                                                 </button>
                                             </div>
                                             <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginBottom: '0.75rem', lineHeight: '1.4' }}>
-                                                Right-click any element in the preview to target it. Toggle visual highlighting below.
+                                                Right-click any element in the preview to target it. Toggle visual highlighting to freely edit text.
                                             </div>
 
                                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '1px solid var(--border-primary)', paddingTop: '0.75rem' }}>
