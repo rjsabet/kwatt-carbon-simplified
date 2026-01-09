@@ -17,6 +17,7 @@ import { FloatingChatButton } from '../components/FloatingChatButton';
 import { ChatOverlay } from '../components/ChatOverlay';
 import { SupabaseConnectionButton } from '../components/SupabaseConnectionButton';
 import { DatabaseConnectionModal } from '../components/DatabaseConnectionModal';
+import { loadStarter } from '../utils/starterLoader';
 
 // INJECTED SCRIPT FOR PREVIEW INTERACTIVITY
 const PREVIEW_TOOLS_CODE = `
@@ -283,7 +284,7 @@ export function Editor() {
     // =============================================================================
     const shouldUsePlanning = (message, existingFiles) => {
         const msgLower = message.toLowerCase();
-        
+
         // SKIP PLANNING - Direct implementation keywords (corrections, tweaks, small changes)
         const directImplementKeywords = [
             'fix', 'fixed', 'fixing',
@@ -304,7 +305,7 @@ export function Editor() {
             'can you', 'could you', 'please',
             'actually', 'wait', 'never mind', 'scratch that'
         ];
-        
+
         // USE PLANNING - Big project keywords
         const planningKeywords = [
             'build me', 'create a', 'make a', 'design a',
@@ -318,43 +319,43 @@ export function Editor() {
             'multi-page', 'multiple pages',
             'with sections', 'including'
         ];
-        
+
         // Check for direct implementation signals
         let directScore = 0;
         directImplementKeywords.forEach(kw => {
             if (msgLower.includes(kw)) directScore += 1;
         });
-        
+
         // Check for planning signals
         let planningScore = 0;
         planningKeywords.forEach(kw => {
             if (msgLower.includes(kw)) planningScore += 2;
         });
-        
+
         // If there are existing files with meaningful content, likely a modification
-        const hasSubstantialProject = existingFiles.some(f => 
+        const hasSubstantialProject = existingFiles.some(f =>
             f.path.includes('App.jsx') || f.path.includes('index.css')
         ) && existingFiles.some(f => f.content && f.content.length > 500);
-        
+
         if (hasSubstantialProject) {
             // Project already exists - bias toward direct implementation
             directScore += 3;
         }
-        
+
         // Message length heuristic - short messages are usually corrections
         if (message.length < 50) {
             directScore += 2;
         } else if (message.length > 200) {
             planningScore += 1;
         }
-        
+
         // Question marks often indicate questions, not requests for new work
         if (message.includes('?') && message.split('?').length > 2) {
             directScore += 1;
         }
-        
+
         console.log('Smart detection - planningScore:', planningScore, 'directScore:', directScore);
-        
+
         // Only use planning if planning signals significantly outweigh direct signals
         return planningScore > directScore + 2;
     };
@@ -367,7 +368,7 @@ export function Editor() {
         if (!planMatch) return null;
 
         const planText = planMatch[1].trim();
-        
+
         // Extract file structure
         const filesSection = planText.match(/## File Structure([\s\S]*?)(?=##|$)/);
         const files = [];
@@ -619,25 +620,25 @@ export default function App() {
     // =============================================================================
     const handleGenerateFromPlan = async (planOverride = null) => {
         const planToUse = planOverride || pendingPlan;
-        
+
         if (!planToUse) {
             console.error('Two-phase: No pending plan to generate from');
             return;
         }
-        
+
         console.log('Two-phase: Starting generation from plan with', planToUse.fileCount || planToUse.files?.length, 'files');
         setIsGeneratingFromPlan(true);
         isGeneratingFromPlanRef.current = true; // Also set ref for closure access
-        
+
         // Ensure pendingPlan is set
         if (!pendingPlan && planToUse) {
             setPendingPlan(planToUse);
         }
-        
+
         // Create a generation message
         const fileCount = planToUse.fileCount || planToUse.files?.length || 0;
         const generationPrompt = `Generate all the files from the approved plan. The plan includes ${fileCount} files.`;
-        
+
         // Call handleSend with forceGenerate option to bypass async state issue
         await handleSend(generationPrompt, { forceGenerate: true, plan: planToUse });
     };
@@ -901,10 +902,10 @@ export default function App() {
             const isForceGenerate = options.forceGenerate === true;
             const isContinuation = options.isContinuation === true;
             const planToUse = isForceGenerate && options.plan ? options.plan : pendingPlan;
-            
+
             // Smart detection: should this request use planning or direct implementation?
             const needsPlanning = shouldUsePlanning(textToSend, files);
-            
+
             // Determine the current phase
             let currentPhase;
             if (isContinuation) {
@@ -924,12 +925,12 @@ export default function App() {
                 // Fast mode OR planning mode but small change - direct implementation
                 currentPhase = undefined;
             }
-            
+
             // Determine which plan to send
-            const planForPayload = (isForceGenerate || isGeneratingFromPlan) 
-                ? (planToUse?.rawPlan || planToUse) 
+            const planForPayload = (isForceGenerate || isGeneratingFromPlan)
+                ? (planToUse?.rawPlan || planToUse)
                 : (pendingPlan?.rawPlan || null);
-            
+
             let payload = {
                 messages: apiMessages,
                 projectId: id,
@@ -940,7 +941,7 @@ export default function App() {
                 phase: currentPhase,
                 approvedPlan: planForPayload
             };
-            
+
             console.log('Two-phase: Sending with phase:', currentPhase, 'needsPlanning:', needsPlanning, 'hasPendingPlan:', !!pendingPlan);
 
             let jsonString = JSON.stringify(payload);
@@ -980,6 +981,7 @@ export default function App() {
             const decoder = new TextDecoder();
             let buffer = '';
             let processedIndex = 0;
+            let processedToolIndex = 0;
 
             // Start streaming state
             setIsStreaming(true);
@@ -1021,6 +1023,51 @@ export default function App() {
 
                 // Advance processed index so we don't re-process these blocks
                 processedIndex += lastMatchEnd;
+
+                // --- TOOL USE PARSING ---
+                const newToolCheck = buffer.slice(processedToolIndex);
+                // Regex for [TOOL_USE:name:{json}]
+                const toolRegex = /\[TOOL_USE:([a-zA-Z0-9_]+):(.*?)\]/g;
+                let toolMatch;
+                let lastToolMatchEnd = 0;
+
+                while ((toolMatch = toolRegex.exec(newToolCheck)) !== null) {
+                    const [fullMatch, toolName, inputStr] = toolMatch;
+
+                    try {
+                        const input = JSON.parse(inputStr);
+                        console.log(`Executing Tool: ${toolName}`, input);
+
+                        // Execute Tool Logic
+                        if (toolName === 'select_starter') {
+                            // Load starter files
+                            const starterFiles = await loadStarter(input.starter_id);
+                            const count = starterFiles.length;
+
+                            // Inject into state
+                            starterFiles.forEach(f => {
+                                updateFile(f.path, f.content);
+                            });
+
+                            // Notify User/System
+                            setMessages(prev => [...prev, {
+                                role: 'system',
+                                content: `⚡ Injected starter template: ${input.starter_id} (${count} files).`
+                            }]);
+                        }
+
+                    } catch (e) {
+                        console.error('Tool execution failed:', e);
+                        setMessages(prev => [...prev, {
+                            role: 'system',
+                            content: `Tool Execution Error: ${e.message}`
+                        }]);
+                    }
+
+                    lastToolMatchEnd = toolMatch.index + fullMatch.length;
+                }
+                processedToolIndex += lastToolMatchEnd;
+
             }
 
             // End streaming state
@@ -1081,18 +1128,18 @@ export default function App() {
                 // MULTI-TURN GENERATION: Check for [CONTINUE] signal
                 // =============================================================================
                 const hasContinueSignal = buffer.includes('[CONTINUE]');
-                
+
                 if (hasContinueSignal) {
                     // More files to generate - auto-continue after a brief delay
                     console.log('Multi-turn: [CONTINUE] detected, auto-continuing...');
-                    
+
                     // Keep the plan active for continuation
                     const currentPlan = pendingPlan || options.plan;
-                    
+
                     // Extract the last progress block to tell the model what's done
                     const progressMatch = buffer.match(/<progress>([\s\S]*?)<\/progress>/g);
                     const lastProgressBlock = progressMatch ? progressMatch[progressMatch.length - 1] : '';
-                    
+
                     // Parse completed items from progress block
                     const completedItems = [];
                     const pendingItems = [];
@@ -1105,12 +1152,12 @@ export default function App() {
                             pendingItems.push(match[2].trim());
                         }
                     }
-                    
+
                     // Get list of files already created in this session
                     const createdFiles = files
                         .filter(f => f.path.startsWith('/src/') || f.path === '/package.json')
                         .map(f => f.path);
-                    
+
                     // Build explicit continuation message with the NEXT item highlighted
                     const nextItem = pendingItems[0] || 'Final polish';
                     let continuationMsg = `CONTINUATION\n\n`;
@@ -1118,21 +1165,21 @@ export default function App() {
                     continuationMsg += `📁 FILES: ${createdFiles.join(', ') || 'none'}\n`;
                     continuationMsg += `⏳ REMAINING: ${pendingItems.join(', ') || 'done'}\n\n`;
                     continuationMsg += `NOW: Generate "${nextItem}" with a descriptive progress message.`;
-                    
+
                     console.log('Multi-turn: Completed items:', completedItems.length, 'Pending:', pendingItems.length);
-                    
+
                     // Small delay to allow UI to update, then continue
                     setTimeout(() => {
-                        handleSend(continuationMsg, { 
-                            forceGenerate: true, 
+                        handleSend(continuationMsg, {
+                            forceGenerate: true,
                             plan: currentPlan,
-                            isContinuation: true 
+                            isContinuation: true
                         });
                     }, 100);
                 } else {
                     // No [CONTINUE] signal - generation complete
                     console.log('Two-phase: Generation complete (no [CONTINUE])');
-                    
+
                     // Reset immediately
                     setPendingPlan(null);
                     setIsGeneratingFromPlan(false);
@@ -1183,7 +1230,7 @@ export default function App() {
 
             // Note: Incomplete generation detection disabled - was causing false positives
             // Preview errors will still trigger auto-fix when needed
-            
+
             // FINAL SAFETY: If no [CONTINUE] in final buffer and we were generating, ensure state is reset
             const finalHasContinue = buffer.includes('[CONTINUE]');
             if (!finalHasContinue && (isGeneratingFromPlan || isGeneratingFromPlanRef.current)) {
@@ -1954,25 +2001,25 @@ export default function App() {
                                 <ReactMarkdown
                                     components={{
                                         // Style code blocks
-                                        code: ({node, inline, className, children, ...props}) => (
-                                            inline 
+                                        code: ({ node, inline, className, children, ...props }) => (
+                                            inline
                                                 ? <code style={{ background: 'var(--bg-tertiary)', padding: '0.1em 0.3em', borderRadius: '3px', fontSize: '0.9em' }} {...props}>{children}</code>
                                                 : <pre style={{ background: 'var(--bg-tertiary)', padding: '0.75rem', borderRadius: '4px', overflow: 'auto' }}><code {...props}>{children}</code></pre>
                                         ),
                                         // Style links
-                                        a: ({node, ...props}) => <a style={{ color: 'var(--accent-primary)' }} {...props} />,
+                                        a: ({ node, ...props }) => <a style={{ color: 'var(--accent-primary)' }} {...props} />,
                                         // Style lists
-                                        ul: ({node, ...props}) => <ul style={{ paddingLeft: '1.5rem', margin: '0.5rem 0' }} {...props} />,
-                                        ol: ({node, ...props}) => <ol style={{ paddingLeft: '1.5rem', margin: '0.5rem 0' }} {...props} />,
-                                        li: ({node, ...props}) => <li style={{ marginBottom: '0.25rem' }} {...props} />,
+                                        ul: ({ node, ...props }) => <ul style={{ paddingLeft: '1.5rem', margin: '0.5rem 0' }} {...props} />,
+                                        ol: ({ node, ...props }) => <ol style={{ paddingLeft: '1.5rem', margin: '0.5rem 0' }} {...props} />,
+                                        li: ({ node, ...props }) => <li style={{ marginBottom: '0.25rem' }} {...props} />,
                                         // Style paragraphs with spacing
-                                        p: ({node, ...props}) => <p style={{ margin: '0.5rem 0' }} {...props} />,
+                                        p: ({ node, ...props }) => <p style={{ margin: '0.5rem 0' }} {...props} />,
                                         // Style strong/bold
-                                        strong: ({node, ...props}) => <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }} {...props} />,
+                                        strong: ({ node, ...props }) => <strong style={{ color: 'var(--text-primary)', fontWeight: 600 }} {...props} />,
                                         // Style headers
-                                        h1: ({node, ...props}) => <h1 style={{ fontSize: '1.25rem', fontWeight: 700, margin: '0.75rem 0 0.5rem' }} {...props} />,
-                                        h2: ({node, ...props}) => <h2 style={{ fontSize: '1.1rem', fontWeight: 600, margin: '0.75rem 0 0.5rem' }} {...props} />,
-                                        h3: ({node, ...props}) => <h3 style={{ fontSize: '1rem', fontWeight: 600, margin: '0.5rem 0 0.25rem' }} {...props} />,
+                                        h1: ({ node, ...props }) => <h1 style={{ fontSize: '1.25rem', fontWeight: 700, margin: '0.75rem 0 0.5rem' }} {...props} />,
+                                        h2: ({ node, ...props }) => <h2 style={{ fontSize: '1.1rem', fontWeight: 600, margin: '0.75rem 0 0.5rem' }} {...props} />,
+                                        h3: ({ node, ...props }) => <h3 style={{ fontSize: '1rem', fontWeight: 600, margin: '0.5rem 0 0.25rem' }} {...props} />,
                                     }}
                                 >
                                     {seg.content}
@@ -1984,31 +2031,31 @@ export default function App() {
                     if (seg.type === 'progress') {
                         const completedCount = seg.steps.filter(s => s.completed).length;
                         return (
-                            <div key={i} style={{ 
-                                background: 'var(--bg-tertiary)', 
-                                padding: '0.75rem', 
-                                border: '1px solid var(--border-primary)' 
+                            <div key={i} style={{
+                                background: 'var(--bg-tertiary)',
+                                padding: '0.75rem',
+                                border: '1px solid var(--border-primary)'
                             }}>
                                 {/* Progress Header */}
-                                <div style={{ 
-                                    display: 'flex', 
-                                    alignItems: 'center', 
+                                <div style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
                                     justifyContent: 'space-between',
                                     marginBottom: '0.5rem',
                                     paddingBottom: '0.5rem',
                                     borderBottom: '1px solid var(--border-primary)'
                                 }}>
-                                    <span style={{ 
-                                        fontSize: '0.7rem', 
-                                        fontWeight: 600, 
-                                        textTransform: 'uppercase', 
+                                    <span style={{
+                                        fontSize: '0.7rem',
+                                        fontWeight: 600,
+                                        textTransform: 'uppercase',
                                         letterSpacing: '0.1em',
-                                        color: 'var(--text-primary)' 
+                                        color: 'var(--text-primary)'
                                     }}>
                                         Progress
                                     </span>
-                                    <span style={{ 
-                                        fontSize: '0.65rem', 
+                                    <span style={{
+                                        fontSize: '0.65rem',
                                         color: 'var(--accent-primary)',
                                         fontFamily: 'monospace'
                                     }}>
@@ -2053,12 +2100,12 @@ export default function App() {
                         );
                     }
 
-                    {/* TWO-PHASE GENERATION: Plan Block Rendering */}
+                    {/* TWO-PHASE GENERATION: Plan Block Rendering */ }
                     if (seg.type === 'plan') {
                         const planData = seg.data;
                         const filesToShow = expandedPlanFiles ? planData.files : planData.files.slice(0, 8);
                         const hasMoreFiles = planData.files.length > 8;
-                        
+
                         return (
                             <div key={i} style={{
                                 background: 'var(--bg-tertiary)',
@@ -2067,9 +2114,9 @@ export default function App() {
                                 marginTop: '0.5rem'
                             }}>
                                 {/* Plan Header */}
-                                <div style={{ 
-                                    display: 'flex', 
-                                    alignItems: 'center', 
+                                <div style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
                                     justifyContent: 'space-between',
                                     marginBottom: '0.5rem',
                                     paddingBottom: '0.5rem',
@@ -2077,19 +2124,19 @@ export default function App() {
                                 }}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                                         <Layers size={14} style={{ color: 'var(--accent-primary)' }} />
-                                        <span style={{ 
-                                            fontSize: '0.7rem', 
-                                            fontWeight: 600, 
-                                            textTransform: 'uppercase', 
+                                        <span style={{
+                                            fontSize: '0.7rem',
+                                            fontWeight: 600,
+                                            textTransform: 'uppercase',
                                             letterSpacing: '0.1em',
-                                            color: 'var(--text-primary)' 
+                                            color: 'var(--text-primary)'
                                         }}>
                                             Project Plan
                                         </span>
                                     </div>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                                        <span style={{ 
-                                            fontSize: '0.65rem', 
+                                        <span style={{
+                                            fontSize: '0.65rem',
                                             color: 'var(--accent-primary)',
                                             fontFamily: 'monospace'
                                         }}>
@@ -2126,9 +2173,9 @@ export default function App() {
 
                                 {/* Overview */}
                                 {planData.overview && (
-                                    <p style={{ 
-                                        fontSize: '0.8rem', 
-                                        color: 'var(--text-secondary)', 
+                                    <p style={{
+                                        fontSize: '0.8rem',
+                                        color: 'var(--text-secondary)',
                                         margin: '0 0 0.5rem 0',
                                         lineHeight: 1.4
                                     }}>
@@ -2138,38 +2185,38 @@ export default function App() {
 
                                 {/* File Structure - with expand/collapse */}
                                 <div style={{ marginBottom: '0.75rem' }}>
-                                    <div style={{ 
-                                        fontSize: '0.65rem', 
-                                        fontWeight: 600, 
-                                        textTransform: 'uppercase', 
+                                    <div style={{
+                                        fontSize: '0.65rem',
+                                        fontWeight: 600,
+                                        textTransform: 'uppercase',
                                         letterSpacing: '0.1em',
                                         color: 'var(--text-muted)',
                                         marginBottom: '0.35rem'
                                     }}>
                                         Files to Generate
                                     </div>
-                                    <div style={{ 
+                                    <div style={{
                                         background: 'rgba(0,0,0,0.3)',
                                         border: '1px solid var(--border-primary)',
                                         maxHeight: expandedPlanFiles ? '300px' : 'none',
                                         overflowY: expandedPlanFiles ? 'auto' : 'visible'
                                     }}>
                                         {filesToShow.map((file, j) => (
-                                            <div key={j} style={{ 
-                                                display: 'flex', 
-                                                alignItems: 'center', 
+                                            <div key={j} style={{
+                                                display: 'flex',
+                                                alignItems: 'center',
                                                 gap: '0.5rem',
                                                 padding: '0.35rem 0.5rem',
                                                 borderBottom: j < filesToShow.length - 1 ? '1px solid var(--border-primary)' : 'none'
                                             }}>
-                                                <div style={{ 
-                                                    width: '4px', 
-                                                    height: '4px', 
+                                                <div style={{
+                                                    width: '4px',
+                                                    height: '4px',
                                                     background: 'var(--accent-primary)',
                                                     flexShrink: 0
                                                 }} />
-                                                <span style={{ 
-                                                    color: 'var(--text-primary)', 
+                                                <span style={{
+                                                    color: 'var(--text-primary)',
                                                     fontSize: '0.7rem',
                                                     fontFamily: 'monospace',
                                                     flex: 1,
@@ -2202,15 +2249,15 @@ export default function App() {
                                                 gap: '0.35rem'
                                             }}
                                         >
-                                            <ChevronDown 
-                                                size={12} 
-                                                style={{ 
+                                            <ChevronDown
+                                                size={12}
+                                                style={{
                                                     transform: expandedPlanFiles ? 'rotate(180deg)' : 'rotate(0deg)',
                                                     transition: 'transform 0.2s ease'
-                                                }} 
+                                                }}
                                             />
-                                            {expandedPlanFiles 
-                                                ? 'Show less' 
+                                            {expandedPlanFiles
+                                                ? 'Show less'
                                                 : `Show ${planData.files.length - 8} more files`
                                             }
                                         </button>
@@ -3290,29 +3337,29 @@ root.render(
                                     const BundlerErrorListener = () => {
                                         const { sandpack } = useSandpack();
                                         const lastBundlerErrorRef = useRef('');
-                                        
+
                                         useEffect(() => {
                                             if (sandpack.status === 'idle' && sandpack.error) {
                                                 const errorMessage = sandpack.error.message || String(sandpack.error);
-                                                
+
                                                 // Avoid duplicate errors
                                                 if (lastBundlerErrorRef.current === errorMessage) return;
                                                 lastBundlerErrorRef.current = errorMessage;
-                                                
+
                                                 // Don't auto-fix if stopped or streaming
                                                 if (autoFixStoppedRef.current || isStreaming) return;
-                                                
+
                                                 // Don't trigger if already at max loops
                                                 if (autoLoopCount >= MAX_AUTO_LOOPS) return;
-                                                
+
                                                 console.log('Bundler error detected:', errorMessage);
-                                                
+
                                                 // Schedule auto-fix for bundler error
                                                 if (!autoLoopTimeoutRef.current) {
                                                     autoLoopTimeoutRef.current = setTimeout(() => {
                                                         autoLoopTimeoutRef.current = null;
                                                         if (autoFixStoppedRef.current) return;
-                                                        
+
                                                         setAutoLoopCount(prev => prev + 1);
                                                         const errorMsg = `Fix this bundler/build error: "${errorMessage}". This is likely a missing dependency or incorrect syntax.`;
                                                         triggerAutoFix(errorMsg);
@@ -3320,7 +3367,7 @@ root.render(
                                                 }
                                             }
                                         }, [sandpack.status, sandpack.error]);
-                                        
+
                                         return null;
                                     };
 
