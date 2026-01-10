@@ -1,19 +1,14 @@
 [
     "package.json",
-    "vite.config.js",
-    "index.html",
-    "src/main.jsx",
-    "src/App.jsx",
     "src/index.css",
-    "src/utils/supabase.js",
-    "src/utils/format.js",
+    "src/App.jsx",
     "src/components/Navbar.jsx",
     "src/components/Footer.jsx",
     "src/components/ProductCard.jsx",
-    "src/components/Button.jsx",
-    "src/components/CartDrawer.jsx",
     "src/pages/Home.jsx",
-    "src/pages/ProductPage.jsx",
+    "src/pages/ProductDetail.jsx",
     "src/pages/Cart.jsx",
-    "supabase/migrations/20240101000000_initial_schema.sql"
+    "src/utils/supabaseClient.js",
+    "supabase/tables/products.sql",
+    "supabase/tables/orders.sql"
 ]

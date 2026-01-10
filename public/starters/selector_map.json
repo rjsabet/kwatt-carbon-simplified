@@ -8,7 +8,7 @@
     {
         "id": "ecommerce_store",
         "name": "E-commerce Store",
-        "description": "A modern, high-performance E-commerce store with product listings, search, cart slide-over, and detailed product pages. Inspired by Ramp.com.",
+        "description": "A modern, responsive e-commerce store with product listings, cart functionality, and detailed product pages.",
         "path": "ecommerce_store"
     }
 ]

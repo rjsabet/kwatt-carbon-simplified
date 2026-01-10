@@ -1,42 +1,34 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { formatCurrency } from '../utils/format';
 import { Plus } from 'lucide-react';
-import Button from './Button';
 
 const ProductCard = ({ product }) => {
     return (
-        <Link to={`/product/${product.id}`} style={{ textDecoration: 'none' }}>
-            <div className="card">
+        <Link to={`/product/${product.id}`} className="card" style={{ display: 'block', height: '100%' }}>
+            <div style={{ aspectRatio: '4/3', overflow: 'hidden', backgroundColor: 'var(--bg-secondary)' }}>
                 <img
-                    src={product.image_url}
-                    alt={product.title}
-                    className="card-image"
-                    loading="lazy"
+                    src={product.image_url || 'https://placehold.co/600x400'}
+                    alt={product.name}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                 />
-                <div className="card-body">
-                    <div className="flex-between" style={{ alignItems: 'flex-start' }}>
-                        <h3 className="card-title">{product.title}</h3>
-                        <span className="card-price">{formatCurrency(product.price)}</span>
-                    </div>
-                    <p style={{
-                        color: 'var(--color-text-secondary)',
-                        fontSize: 'var(--text-sm)',
-                        margin: 'var(--spacing-sm) 0 var(--spacing-md)',
-                        display: '-webkit-box',
-                        WebkitLineClamp: 2,
-                        WebkitBoxOrient: 'vertical',
-                        overflow: 'hidden'
-                    }}>
-                        {product.description}
-                    </p>
-                    <div onClick={(e) => e.preventDefault()}>
-                        {/* Prevent Link navigation when clicking button */}
-                        <Button variant="secondary" style={{ width: '100%', justifyContent: 'center' }}>
-                            View Details
-                        </Button>
-                    </div>
+            </div>
+            <div style={{ padding: 'var(--space-4)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 'var(--space-2)' }}>
+                    <h3 style={{ fontSize: '16px', fontWeight: '600' }}>{product.name}</h3>
+                    <span style={{ fontSize: '14px', fontWeight: '500' }}>${product.price}</span>
                 </div>
+                <p className="text-secondary text-small" style={{
+                    display: '-webkit-box',
+                    WebkitLineClamp: 2,
+                    WebkitBoxOrient: 'vertical',
+                    overflow: 'hidden',
+                    marginBottom: 'var(--space-4)'
+                }}>
+                    {product.description}
+                </p>
+                <button className="btn btn-secondary" style={{ width: '100%', fontSize: '13px' }}>
+                    View Details
+                </button>
             </div>
         </Link>
     );

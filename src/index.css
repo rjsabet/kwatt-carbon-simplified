@@ -284,10 +284,10 @@ pre[class*="language-"] {
 
 @keyframes shimmer {
   0% {
-    left: -100%;
+    background-position: 200% 0;
   }
   100% {
-    left: 100%;
+    background-position: -200% 0;
   }
 }
 

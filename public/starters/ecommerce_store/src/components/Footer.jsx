@@ -2,13 +2,21 @@ import React from 'react';
 
 const Footer = () => {
     return (
-        <footer style={{ marginTop: 'auto', borderTop: '1px solid var(--color-border)', padding: 'var(--spacing-2xl) 0', background: 'var(--color-bg)' }}>
-            <div className="container">
-                <div className="flex-between" style={{ flexDirection: 'column', gap: 'var(--spacing-lg)' }}>
-                    <div className="logo" style={{ fontSize: 'var(--text-lg)' }}>STORE</div>
-                    <div style={{ color: 'var(--color-text-secondary)', fontSize: 'var(--text-sm)', textAlign: 'center' }}>
-                        © {new Date().getFullYear()} E-commerce Starter. All rights reserved.
-                    </div>
+        <footer style={{
+            borderTop: '1px solid var(--border-primary)',
+            padding: 'var(--space-8) 0',
+            marginTop: 'var(--space-12)',
+            backgroundColor: 'var(--bg-secondary)'
+        }}>
+            <div className="container" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                    <h3 style={{ fontSize: '16px', marginBottom: 'var(--space-2)' }}>STORE</h3>
+                    <p className="text-secondary text-small">© 2024 Store Inc.</p>
+                </div>
+                <div style={{ display: 'flex', gap: 'var(--space-5)' }}>
+                    <span className="text-secondary text-small">Privacy</span>
+                    <span className="text-secondary text-small">Terms</span>
+                    <span className="text-secondary text-small">Carrers</span>
                 </div>
             </div>
         </footer>

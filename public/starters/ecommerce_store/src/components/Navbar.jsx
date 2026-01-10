@@ -1,36 +1,28 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { Link } from 'react-router-dom';
-import { ShoppingCart, Menu, X, ShoppingBag } from 'lucide-react';
+import { ShoppingCart } from 'lucide-react';
 
-const Navbar = ({ onOpenCart }) => {
-    const [isScrolled, setIsScrolled] = useState(false);
-
-    useEffect(() => {
-        const handleScroll = () => {
-            setIsScrolled(window.scrollY > 20);
-        };
-        window.addEventListener('scroll', handleScroll);
-        return () => window.removeEventListener('scroll', handleScroll);
-    }, []);
-
+const Navbar = () => {
     return (
-        <nav className="navbar">
-            <div className="nav-content">
-                <Link to="/" className="logo">
-                    <ShoppingBag size={24} color="var(--color-primary)" />
-                    <span>STORE</span>
+        <nav style={{
+            borderBottom: '1px solid var(--border-primary)',
+            padding: 'var(--space-4) 0',
+            backgroundColor: 'rgba(255, 255, 255, 0.8)',
+            backdropFilter: 'blur(10px)',
+            position: 'sticky',
+            top: 0,
+            zIndex: 100
+        }}>
+            <div className="container" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Link to="/" style={{ fontSize: '20px', fontWeight: '600', color: 'var(--accent-primary)' }}>
+                    STORE
                 </Link>
-
-                <div className="nav-links">
-                    <Link to="/" className="nav-link">Products</Link>
-
-                    <button
-                        onClick={onOpenCart}
-                        className="btn-icon"
-                        aria-label="Open cart"
-                    >
+                <div style={{ display: 'flex', gap: 'var(--space-4)' }}>
+                    <Link to="/" style={{ color: 'var(--text-secondary)', fontSize: '14px', fontWeight: '500' }}>Products</Link>
+                    <Link to="/cart" style={{ display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--text-primary)' }}>
                         <ShoppingCart size={20} />
-                    </button>
+                        <span style={{ fontSize: '14px', fontWeight: '600' }}>Cart</span>
+                    </Link>
                 </div>
             </div>
         </nav>

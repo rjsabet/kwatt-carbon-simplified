@@ -28,11 +28,13 @@ starter_name/
         - views/
     package.json
 
-For the database, make sure to also create the database schema and tables for this starter.
+For the database, make sure to also create the database schema and tables for the starter.
 
 Rules:
 - No emojis
 - No import.meta.env just comment this information for the ai model to pickup once the user needs to implement it
+- css styling only
+- make sure the manigest.json is an array of the files path.
 
 2D GAME STARTER PROMPT
 
