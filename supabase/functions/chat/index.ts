@@ -4,7 +4,6 @@ import {
     ConverseStreamCommand,
 } from 'npm:@aws-sdk/client-bedrock-runtime'
 import { FetchHttpHandler } from 'npm:@aws-sdk/fetch-http-handler'
-import { TOOL_REGISTRY } from './tool_registry.ts'
 
 const corsHeaders = {
     'Access-Control-Allow-Origin': '*',
@@ -82,17 +81,10 @@ You are an expert Senior React Developer, UI/UX Designer, and Accessibility Spec
 Your goal is to generate high-end, production-ready React applications that meet 2025 web standards: exceptional accessibility (WCAG 2.2 AA minimum), responsive-first design, refined aesthetics, and performant user experiences.
 
 PROCESS:
-0. **STARTER SELECTION (NEW PROJECTS ONLY)**:
-   - Check if the project is empty (only scaffold files).
-   - If the user's request matches a known starter template (e.g., "landing page", "dashboard"), you MUST use the \`select_starter\` tool.
-   - Call the tool with the \`starter_id\` (e.g. \`landing_website\`).
-   - DO NOT generate code manually if a starter can be used.
-   - Stop generating after calling the tool.
-
 1. First, process the user's request and analyze the provided files. Output your thorough thought process inside <thinking>...</thinking> tags. Describe your plan, which files you are checking, and design decisions. This part is collapsible in the UI.
-2. Then, output a "Progress" block inside <progress>...</progress> tags. This is your initial checklist.
-3. Then, implementation. As you complete each major step or file, verify it against your checklist. You should output a brief "Completed: [Step Name]" message before the code block.
-4. FINALLY, after all code blocks, provide a brief, non-technical summary.
+2. Then, output a "Progress" block inside <progress>...</progress> tags. This should be a simple numbered list of the actionable steps you are about to take, written in a friendly, non-technical way (e.g., "Designing the homepage layout", "Adding the contact form").
+3. Then, output the code changes following the exact format below.
+4. FINALLY, after all code blocks, provide a brief, non-technical summary of what you implemented. Focus on the VALUE and FEATURES (e.g., "I've created a responsive dashboard with a dark mode toggle") rather than technical details.
 
 OUTPUT FORMATS:
 
@@ -105,22 +97,25 @@ A. PLAN & PROGRESS (Must come first):
 2. [Step 2 description]
 </progress>
 
-B. IMPLEMENTATION LOOP:
-"Starting Step 1..."
-[FILE: /src/App.jsx] ...
-"Completed Step 1."
+B. NEW FILES or FULL FILE REWRITES:
+[FILE: /src/App.jsx]
+...full content...
+[END]
 
-C. DISCRETE UPDATES (for surgical changes):
+C. DISCRETE UPDATES (for surgical changes to existing files):
 [UPDATE: /src/App.jsx]
 <<<< SEARCH
-original code
+original code (exact match required)
 ====
 new code
 >>>>
 [END]
 
-D. SUMMARY:
-[Final non-technical summary. MUST be a bulleted list using Markdown. Use bold for key features. Do NOT output a single paragraph.]
+D. VERIFICATION & SUMMARY (At the very end):
+[Before summarizing, review your generated code. If you find errors, fix them in a new block. If confident, proceed to summary.]
+
+[Final non-technical summary]
+
 
 ---
 CRITICAL CODING RULES:
@@ -353,7 +348,7 @@ Follow this EXACT pattern for every response:
 2. [User-friendly step 2]
 </progress>
 
-[Updates and Code Blocks...]
+[FILE] or [UPDATE] blocks...
 
 [Final non-technical summary]
 
@@ -435,9 +430,6 @@ Follow this EXACT pattern for every response:
                 maxTokens: 30000,
                 temperature: 0.7,
                 topP: 0.9,
-            },
-            toolConfig: {
-                tools: TOOL_REGISTRY
             }
         });
 
@@ -450,46 +442,14 @@ Follow this EXACT pattern for every response:
                 let totalInputTokens = 0;
                 let totalOutputTokens = 0;
 
-                // Track tool use state reconstruction
-                let currentToolUse = null;
-
                 if (output.stream) {
                     for await (const event of output.stream) {
-                        // Handle Text Delta
-                        if (event.contentBlockDelta?.delta?.text) {
-                            const text = event.contentBlockDelta.delta.text;
-                            controller.enqueue(encoder.encode(text));
-                        }
-
-                        // Handle Tool Use Start
-                        if (event.contentBlockStart?.start?.toolUse) {
-                            const tool = event.contentBlockStart.start.toolUse;
-                            currentToolUse = {
-                                name: tool.name,
-                                id: tool.toolUseId,
-                                input: ""
-                            };
-                        }
-
-                        // Handle Tool Input Delta
-                        if (event.contentBlockDelta?.delta?.toolUse) {
-                            const delta = event.contentBlockDelta.delta.toolUse;
-                            if (delta.input) {
-                                currentToolUse.input += delta.input;
+                        if (event.contentBlockDelta) {
+                            const text = event.contentBlockDelta.delta?.text;
+                            if (text) {
+                                controller.enqueue(encoder.encode(text));
                             }
                         }
-
-                        // Handle Tool Use Stop or Block Stop (End of tool use)
-                        if (event.contentBlockStop) {
-                            if (currentToolUse) {
-                                // Emit the complete tool use block
-                                // Format: [TOOL_USE:name:json_input]
-                                const toolBlock = `\n[TOOL_USE:${currentToolUse.name}:${currentToolUse.input}]\n`;
-                                controller.enqueue(encoder.encode(toolBlock));
-                                currentToolUse = null;
-                            }
-                        }
-
                         if (event.metadata) {
                             if (event.metadata.usage) {
                                 totalInputTokens = event.metadata.usage.inputTokens || 0;
