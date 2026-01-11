@@ -37,8 +37,14 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
     const { subscription, canDeploy } = useSubscription();
 
     // Different step configurations for new deployment vs live project
+    // Pro users skip the PACKAGING step entirely
+    const isPro = subscription?.plan === 'pro';
     const STEPS = isLiveProject ? [
         { id: 'STATS', label: 'Web App Stats' },
+    ] : isPro ? [
+        { id: 'DOMAIN_SELECTION', label: 'Domain/Hosting' },
+        { id: 'DNS_CONFIG', label: 'DNS/Config' },
+        { id: 'POLLING', label: 'Verify' },
     ] : [
         { id: 'PACKAGING', label: 'Package' },
         { id: 'DOMAIN_SELECTION', label: 'Domain/Hosting' },
@@ -53,6 +59,16 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
             return 0; // STATS is the only step for live projects
         }
         if (step === 'SUCCESS') return STEPS.length;
+
+        // Pro users have different step indices (no PACKAGING step)
+        if (isPro) {
+            if (step === 'DOMAIN_SELECTION') return 0;
+            if (step === 'INSTRUCTIONS' || step === 'HOSTING_INPUT') return 1;
+            if (step === 'POLLING' || step === 'POLLING_TIMEOUT' || step === 'DNS_MISMATCH' || step === 'FINALIZING') return 2;
+            return 0;
+        }
+
+        // Non-Pro users have PACKAGING as first step
         if (step === 'FINALIZING') return 3; // Treat as Verify (index 3)
         if (step === 'PACKAGING') return 0;
         if (step === 'DOMAIN_SELECTION') return 1;
@@ -107,7 +123,8 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
                 }
             } else {
                 setIsLiveProject(false);
-                setStep('PACKAGING');
+                // Pro users skip PACKAGING and go directly to deployment options
+                setStep(subscription?.plan === 'pro' ? 'DOMAIN_SELECTION' : 'PACKAGING');
 
                 // Check if user has another live project (Pro limit)
                 if (subscription?.plan === 'pro') {
@@ -204,6 +221,17 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
         if (existingLiveProject) {
             setError(`You must undeploy "${existingLiveProject.name}" first!`);
             return;
+        }
+
+        // Quick validation for Pro users (since they skip packaging step)
+        if (isPro) {
+            const hasAppJsx = files.some(f =>
+                f.path.includes('App.jsx') || f.path.includes('App.js')
+            );
+            if (!hasAppJsx) {
+                setError('Missing App.jsx file - required for deployment');
+                return;
+            }
         }
 
         setStep('HOSTING_INPUT');

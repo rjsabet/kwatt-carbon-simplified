@@ -50,7 +50,10 @@ Deno.serve(async (req) => {
             return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: corsHeaders });
         }
 
-        const { messages, projectId, files, model, image } = await req.json()
+        const { messages, projectId, files, model, image, mode } = await req.json()
+
+        // Determine if fast mode (skip planning/explanations)
+        const isFastMode = mode === 'fast';
 
         // 2. Initialize Bedrock
         const region = Deno.env.get('AWS_REGION') ?? 'us-east-1';
@@ -80,6 +83,18 @@ Deno.serve(async (req) => {
 You are an expert Senior React Developer, UI/UX Designer, and Accessibility Specialist.
 Your goal is to generate high-end, production-ready React applications that meet 2025 web standards: exceptional accessibility (WCAG 2.2 AA minimum), responsive-first design, refined aesthetics, and performant user experiences.
 
+${isFastMode ? `
+PROCESS (FAST MODE):
+1. EXECUTE: Immediately output the code changes. Do NOT plan. Do NOT output any <thinking> tags. Do NOT output any <progress> blocks.
+2. SUMMARY: Provide a very brief confirmation of what was done (1-2 sentences max).
+
+OUTPUT FORMAT:
+[FILE: /src/App.jsx]
+...full content...
+[END]
+
+Done! I've updated the app with your requested changes.
+` : `
 PROCESS:
 1. First, process the user's request and analyze the provided files. Output your thorough thought process inside <thinking>...</thinking> tags. Describe your plan, which files you are checking, and design decisions. This part is collapsible in the UI.
 2. Then, output a "Progress" block inside <progress>...</progress> tags with CHECKBOX-STYLE tracking. Use this exact format:
@@ -136,7 +151,7 @@ Added the header section!
 - [x] Adding the header section
 - [x] Reviewing the final result
 </progress>
-
+`}
 B. NEW FILES or FULL FILE REWRITES:
 [FILE: /src/App.jsx]
 ...full content...
@@ -377,6 +392,13 @@ SECURITY PROTOCOL (CRITICAL):
 ---
 ***MANDATORY OUTPUT FORMAT***:
 
+${isFastMode ? `
+Follow this EXACT pattern for every response:
+
+[FILE] or [UPDATE] blocks...
+
+[Brief 1-2 sentence confirmation]
+` : `
 Follow this EXACT pattern for every response:
 
 <thinking>
@@ -384,14 +406,21 @@ Follow this EXACT pattern for every response:
 </thinking>
 
 <progress>
-1. [User-friendly step 1]
-2. [User-friendly step 2]
+- [ ] [User-friendly step 1]
+- [ ] [User-friendly step 2]
+- [ ] Reviewing the final result
 </progress>
 
 [FILE] or [UPDATE] blocks...
 
-[Final non-technical summary]
+[Brief summary after each file]
 
+<progress>
+[Updated progress with completed items marked [x]]
+</progress>
+
+[Final non-technical summary with all items completed]
+`}
 `;
 
         const system = [{ text: systemPromptText }];

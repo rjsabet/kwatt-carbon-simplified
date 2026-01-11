@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, StopCircle, Undo, ThumbsUp, ThumbsDown, Image as ImageIcon, ChevronDown, X, Layers, Crosshair, Copy, AlignLeft } from 'lucide-react';
+import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, AlertCircle, StopCircle, Undo, ThumbsUp, ThumbsDown, Image as ImageIcon, ChevronDown, X, Layers, Crosshair, Copy, AlignLeft } from 'lucide-react';
 import { useParams, useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import { supabase } from '../lib/supabase';
@@ -353,8 +353,9 @@ export function Editor() {
     const { recordUsage } = useTokenUsage();
 
     // Subscription check for feature gating
-    const { subscription } = useSubscription();
+    const { subscription, canUseTokens, usage, limits } = useSubscription();
     const canViewCodeBlocks = subscription?.plan !== 'preview';
+    const isAtTokenLimit = !canUseTokens();
 
     // Image support
     const [attachedImage, setAttachedImage] = useState(null);
@@ -912,6 +913,15 @@ export default function App() {
     const handleSend = async (overrideInput = null, options = {}) => {
         // CRITICAL: Block sending while already streaming (prevents runaway loops)
         if (isStreaming) {
+            return;
+        }
+
+        // Check token limit before sending
+        if (!canUseTokens()) {
+            setMessages(prev => [...prev, {
+                role: 'assistant',
+                content: "You've reached your plan's token limit. Please upgrade your plan or wait for your monthly reset to continue."
+            }]);
             return;
         }
 
@@ -2942,6 +2952,29 @@ export default function App() {
                     alignSelf: hasStarted ? 'auto' : 'center', // Center input in intro
                     transition: 'all 0.3s ease-in-out'
                 }}>
+                    {/* Token Limit Notification */}
+                    {isAtTokenLimit && (
+                        <div style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.75rem',
+                            padding: '0.75rem 1rem',
+                            background: 'rgba(239, 68, 68, 0.1)',
+                            border: '1px solid rgba(239, 68, 68, 0.3)',
+                            borderRadius: '8px',
+                            marginBottom: '0.75rem',
+                            color: '#ef4444'
+                        }}>
+                            <AlertCircle size={18} />
+                            <div style={{ flex: 1 }}>
+                                <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>Token limit reached</div>
+                                <div style={{ fontSize: '0.75rem', opacity: 0.9 }}>
+                                    You've used {((usage?.currentTokens || 0) / 1000000).toFixed(1)}M of {((limits?.monthly_tokens || 0) / 1000000).toFixed(1)}M tokens for the month. Upgrade your plan to continue.
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
                     {/* Image Preview (only when image attached) */}
                     {attachedImage && (
                         <div style={{

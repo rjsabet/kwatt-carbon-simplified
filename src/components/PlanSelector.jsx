@@ -6,10 +6,10 @@ const PLANS = [
         id: 'preview',
         name: 'Preview',
         price: 'FREE',
-        priceSubtext: 'forever',
+        priceSubtext: '',
         features: [
             { text: '1 project', included: true },
-            { text: '70k lifetime tokens', included: true },
+            { text: 'Low generation limit', included: true },
             { text: 'Download project', included: false },
             { text: 'Custom domain deployment', included: false }
         ],
@@ -22,7 +22,7 @@ const PLANS = [
         priceSubtext: '/month',
         features: [
             { text: '1 project', included: true },
-            { text: '1M tokens / month', included: true },
+            { text: 'Higher generation limit', included: true },
             { text: 'Download project', included: true },
             { text: 'Custom domain deployment', included: false }
         ],
@@ -35,7 +35,7 @@ const PLANS = [
         priceSubtext: '/month',
         features: [
             { text: 'Up to 5 projects', included: true },
-            { text: '3M tokens / month', included: true },
+            { text: 'Very high generation limit', included: true },
             { text: 'Download project', included: true },
             { text: 'Custom domain deployment', included: true }
         ],
