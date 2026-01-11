@@ -17,7 +17,6 @@ import { FloatingChatButton } from '../components/FloatingChatButton';
 import { ChatOverlay } from '../components/ChatOverlay';
 import { SupabaseConnectionButton } from '../components/SupabaseConnectionButton';
 import { DatabaseConnectionModal } from '../components/DatabaseConnectionModal';
-import { loadStarter } from '../utils/starterLoader';
 
 // INJECTED SCRIPT FOR PREVIEW INTERACTIVITY
 const getPreviewToolsCode = (enabled) => `
@@ -486,7 +485,6 @@ export function Editor() {
             directScore += 1;
         }
 
-        console.log('Smart detection - planningScore:', planningScore, 'directScore:', directScore);
 
         // Only use planning if planning signals significantly outweigh direct signals
         return planningScore > directScore + 2;
@@ -773,7 +771,6 @@ export default function App() {
             return;
         }
 
-        console.log('Two-phase: Starting generation from plan with', planToUse.fileCount || planToUse.files?.length, 'files');
         setIsGeneratingFromPlan(true);
         isGeneratingFromPlanRef.current = true; // Also set ref for closure access
 
@@ -1142,7 +1139,6 @@ export default function App() {
                 approvedPlan: planForPayload
             };
 
-            console.log('Two-phase: Sending with phase:', currentPhase, 'needsPlanning:', needsPlanning, 'hasPendingPlan:', !!pendingPlan);
 
             let jsonString = JSON.stringify(payload);
             let sizeBytes = new TextEncoder().encode(jsonString).length;
@@ -1243,27 +1239,6 @@ export default function App() {
 
                     try {
                         const input = JSON.parse(inputStr);
-                        console.log(`Executing Tool: ${toolName}`, input);
-
-                        // Execute Tool Logic
-                        if (toolName === 'select_starter') {
-                            // Load starter files
-                            const starterFiles = await loadStarter(input.starter_id);
-                            const count = starterFiles.length;
-
-                            // Inject into state
-                            starterFiles.forEach(f => {
-                                updateFile(f.path, f.content);
-                            });
-
-                            // Background operation - do not show system message
-                            console.log(`⚡ Injected starter template: ${input.starter_id} (${count} files).`);
-
-                            // AUTO-CONTINUE
-                            setTimeout(() => {
-                                handleSend(`[SYSTEM: Starter '${input.starter_id}' injected. Proceed with user request.]`, { isHidden: true });
-                            }, 500);
-                        }
 
                     } catch (e) {
                         console.error('Tool execution failed:', e);
@@ -1331,7 +1306,6 @@ export default function App() {
                     ...parsedPlan,
                     userMessage: textToSend // Store original user message for context
                 });
-                console.log('Two-phase: Plan detected with', parsedPlan.fileCount, 'files');
             } else if (isGeneratingFromPlanRef.current) {
                 // =============================================================================
                 // MULTI-TURN GENERATION: Check for [CONTINUE] signal
@@ -1340,7 +1314,6 @@ export default function App() {
 
                 if (hasContinueSignal) {
                     // More files to generate - auto-continue after a brief delay
-                    console.log('Multi-turn: [CONTINUE] detected, auto-continuing...');
 
                     // Keep the plan active for continuation
                     const currentPlan = pendingPlan || options.plan;
@@ -1375,7 +1348,6 @@ export default function App() {
                     continuationMsg += `⏳ REMAINING: ${pendingItems.join(', ') || 'done'}\n\n`;
                     continuationMsg += `NOW: Generate "${nextItem}" with a descriptive progress message.`;
 
-                    console.log('Multi-turn: Completed items:', completedItems.length, 'Pending:', pendingItems.length);
 
                     // Small delay to allow UI to update, then continue
                     setTimeout(() => {
@@ -1387,7 +1359,6 @@ export default function App() {
                     }, 100);
                 } else {
                     // No [CONTINUE] signal - generation complete
-                    console.log('Two-phase: Generation complete (no [CONTINUE])');
 
                     // Reset immediately
                     setPendingPlan(null);
@@ -1396,7 +1367,6 @@ export default function App() {
                 }
             } else if (!parsedPlan && isGeneratingFromPlanRef.current && !buffer.includes('[CONTINUE]')) {
                 // Edge case: We're in generation mode but condition wasn't met - still reset
-                console.log('Edge case reset: Clearing generation state');
                 setPendingPlan(null);
                 setIsGeneratingFromPlan(false);
                 isGeneratingFromPlanRef.current = false;
@@ -1443,7 +1413,6 @@ export default function App() {
             // FINAL SAFETY: If no [CONTINUE] in final buffer and we were generating, ensure state is reset
             const finalHasContinue = buffer.includes('[CONTINUE]');
             if (!finalHasContinue && (isGeneratingFromPlan || isGeneratingFromPlanRef.current)) {
-                console.log('Final safety: Resetting generation state, preview should show now');
                 setPendingPlan(null);
                 setIsGeneratingFromPlan(false);
                 isGeneratingFromPlanRef.current = false;
@@ -1967,7 +1936,6 @@ export default function App() {
                             lines.splice(i, searchLines.length, ...indentedReplace.split('\n'));
                             newContent = lines.join('\n');
                             matched = true;
-                            console.log("Patch applied with whitespace-normalized matching");
                             break;
                         }
                     }
@@ -1998,7 +1966,6 @@ export default function App() {
                         contentLines.splice(i, searchLines.length, ...replaceLines);
                         newContent = contentLines.join('\n');
                         matched = true;
-                        console.log("Patch applied with fuzzy line matching (score: " + (matchScore / searchLines.length * 100).toFixed(0) + "%)");
                         break;
                     }
                 }
@@ -3945,7 +3912,6 @@ root.render(
                                                 // Don't trigger if already at max loops
                                                 if (autoLoopCount >= MAX_AUTO_LOOPS) return;
 
-                                                console.log('Bundler error detected:', errorMessage);
 
                                                 // Schedule auto-fix for bundler error
                                                 if (!autoLoopTimeoutRef.current) {

@@ -377,7 +377,6 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
                 retryCount++;
                 if (retryCount > maxRetries) {
                     clearInterval(interval);
-                    console.log("Stopped polling for validation record after max retries");
                     return;
                 }
                 try {
