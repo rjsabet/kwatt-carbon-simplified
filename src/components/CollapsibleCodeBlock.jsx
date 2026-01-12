@@ -11,7 +11,7 @@ import { CodeHighlighter, detectLanguage } from './CodeHighlighter';
  * - isStreaming: whether the content is still streaming
  * - isNewFile: whether this is a new file or modification
  */
-export function CollapsibleCodeBlock({ path, code, changes, isStreaming, isNewFile, type, canExpand = true }) {
+export function CollapsibleCodeBlock({ path, code, changes, isStreaming, isNewFile, type, canExpand = true, isComplete = false }) {
     const [isExpanded, setIsExpanded] = useState(false);
     const codeContainerRef = useRef(null);
 
@@ -25,6 +25,12 @@ export function CollapsibleCodeBlock({ path, code, changes, isStreaming, isNewFi
     // Generate summary text
     const filename = path?.split('/').pop() || 'file';
     const summary = isNewFile ? `Added ${filename}` : (type === 'UPDATE' ? `Modified ${filename}` : `Updated ${filename}`);
+
+    // Determine if this specific file block is still being written
+    const isFileStreaming = isStreaming && !isComplete;
+
+    // Generate streaming status text
+    const streamingText = type === 'UPDATE' ? `Modifying ${filename}...` : `Writing ${filename}...`;
     const language = detectLanguage(path);
 
     return (
@@ -60,18 +66,18 @@ export function CollapsibleCodeBlock({ path, code, changes, isStreaming, isNewFi
                     <Lock size={14} style={{ color: 'var(--text-muted)' }} />
                 )}
 
-                {/* Status indicator */}
+                {/* Status indicator - turns green when file is complete */}
                 <div style={{
                     width: '8px',
                     height: '8px',
                     borderRadius: '50%',
-                    background: isStreaming ? '#ffaa00' : 'var(--accent-primary)',
-                    animation: isStreaming ? 'pulse 1.5s infinite' : 'none'
+                    background: isFileStreaming ? '#ffaa00' : 'var(--accent-primary)',
+                    animation: isFileStreaming ? 'pulse 1.5s infinite' : 'none'
                 }} />
 
-                {/* Text */}
+                {/* Text - shows specific action during streaming */}
                 <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                    {isStreaming ? 'Working on it...' : summary}
+                    {isFileStreaming ? streamingText : summary}
                 </span>
             </div>
 

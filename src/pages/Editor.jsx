@@ -386,11 +386,14 @@ export function Editor() {
 
     // [AGENT_CAPABILITIES] Auto-Loop State
     const [autoLoopCount, setAutoLoopCount] = useState(0);
-    const MAX_AUTO_LOOPS = 3; // Reduced from 10 to prevent runaway loops
+    const MAX_AUTO_LOOPS = 5; // Allow 5 consecutive auto-fixes before asking user
+    const MAX_CONSOLE_LOGS = 20; // Buffer limit for console logs
+    const MAX_LOG_LENGTH = 1000; // Truncate long log messages
     const autoLoopTimeoutRef = useRef(null);
     const autoFixStoppedRef = useRef(false); // CRITICAL: Flag to completely stop auto-fix after user stops
 
     const lastErrorRef = useRef(''); // Track last error to prevent duplicates
+    const [consoleLogs, setConsoleLogs] = useState([]); // Buffer for console errors to send to AI
     const patchFailureCountRef = useRef({}); // Track consecutive patch failures per file path
 
     // Feedback State
@@ -1034,7 +1037,7 @@ export default function App() {
             // Silent continuation - no visible user message
             // Just add a placeholder for the assistant response
         } else if (isAutoFix) {
-            setMessages(prev => [...prev, { role: 'system', content: 'Auto-fixing detected error...' }]);
+            setMessages(prev => [...prev, { role: 'system', content: 'Auto-detected error, working on a fix...', shimmer: true }]);
         } else if (!isHidden) { // Only show if not a hidden message
             setMessages(prev => [...prev, userMsg]);
         }
@@ -1127,6 +1130,9 @@ export default function App() {
                 ? (planToUse?.rawPlan || planToUse)
                 : (pendingPlan?.rawPlan || null);
 
+            // Capture console logs before sending (will be cleared after)
+            const logsToSend = consoleLogs.length > 0 ? [...consoleLogs] : null;
+
             let payload = {
                 messages: apiMessages,
                 projectId: id,
@@ -1135,8 +1141,14 @@ export default function App() {
                 image: attachedImage?.base64,
                 mode: chatMode,
                 phase: currentPhase,
-                approvedPlan: planForPayload
+                approvedPlan: planForPayload,
+                consoleLogs: logsToSend
             };
+
+            // Clear console logs after capturing for payload
+            if (logsToSend) {
+                setConsoleLogs([]);
+            }
 
 
             let jsonString = JSON.stringify(payload);
@@ -1557,6 +1569,26 @@ export default function App() {
             // Handle inline text edits from preview
             if (data && data.type === 'PREVIEW_TEXT_EDIT') {
                 handleInlineTextEdit(data.originalText, data.newText);
+            }
+
+            // Capture console errors for AI context (hidden from UI)
+            if (data && data.type === 'PREVIEW_CONSOLE_ERROR') {
+                const errorMessage = (data.message || '').slice(0, MAX_LOG_LENGTH);
+                if (!errorMessage) return;
+
+                setConsoleLogs(prev => {
+                    // Deduplicate consecutive identical messages
+                    if (prev.length > 0 && prev[prev.length - 1].message === errorMessage) {
+                        return prev;
+                    }
+                    const newLog = {
+                        message: errorMessage,
+                        timestamp: new Date().toISOString()
+                    };
+                    // Keep only last MAX_CONSOLE_LOGS entries
+                    const updated = [...prev, newLog].slice(-MAX_CONSOLE_LOGS);
+                    return updated;
+                });
             }
 
             // [AGENT_CAPABILITIES] Handle Preview Errors
@@ -2101,6 +2133,9 @@ export default function App() {
                 const path = match[3].trim();
                 let code = match[4].trim();
 
+                // Check if this block is complete (ends with [END])
+                const isBlockComplete = match[0].trim().endsWith('[END]');
+
                 if (blockType === 'UPDATE') {
                     const patchRegex = /<<<< SEARCH\s*([\s\S]*?)\s*====\s*([\s\S]*?)\s*>>>>/g;
                     const changes = [];
@@ -2118,7 +2153,8 @@ export default function App() {
                         blockType: 'UPDATE',
                         path,
                         changes,
-                        isNew: false
+                        isNew: false,
+                        isComplete: isBlockComplete
                     });
                 } else {
                     segments.push({
@@ -2126,7 +2162,8 @@ export default function App() {
                         blockType: 'FILE',
                         path,
                         code,
-                        isNew: fileOperations[path] ?? true
+                        isNew: fileOperations[path] ?? true,
+                        isComplete: isBlockComplete
                     });
                 }
             } else if (match[5]) {
@@ -2560,6 +2597,7 @@ export default function App() {
                                     isNewFile={false}
                                     type="UPDATE"
                                     canExpand={canViewCodeBlocks}
+                                    isComplete={seg.isComplete}
                                 />
                             );
                         } else {
@@ -2573,6 +2611,7 @@ export default function App() {
                                     isNewFile={seg.isNew}
                                     type={seg.blockType}
                                     canExpand={canViewCodeBlocks}
+                                    isComplete={seg.isComplete}
                                 />
                             );
                         }
@@ -2773,6 +2812,25 @@ export default function App() {
                                     gap: '0.5rem'
                                 }}>
                                     <AlertTriangle size={14} />
+                                    <span>{msg.content}</span>
+                                </div>
+                            );
+                        }
+
+                        // Special rendering for shimmer messages (auto-detect error)
+                        if (msg.shimmer) {
+                            return (
+                                <div key={idx} className="shimmer-text" style={{
+                                    alignSelf: 'center',
+                                    padding: '0.5rem 1rem',
+                                    fontSize: '0.8rem',
+                                    fontWeight: 500,
+                                    color: 'var(--accent-primary)',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.5rem'
+                                }}>
+                                    <AlertCircle size={14} />
                                     <span>{msg.content}</span>
                                 </div>
                             );
@@ -4235,6 +4293,25 @@ root.render(
                                         gap: '0.5rem'
                                     }}>
                                         <AlertTriangle size={14} />
+                                        <span>{msg.content}</span>
+                                    </div>
+                                );
+                            }
+
+                            // Special rendering for shimmer messages (auto-detect error)
+                            if (msg.shimmer) {
+                                return (
+                                    <div key={idx} className="shimmer-text" style={{
+                                        alignSelf: 'center',
+                                        padding: '0.5rem 1rem',
+                                        fontSize: '0.8rem',
+                                        fontWeight: 500,
+                                        color: 'var(--accent-primary)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.5rem'
+                                    }}>
+                                        <AlertCircle size={14} />
                                         <span>{msg.content}</span>
                                     </div>
                                 );
