@@ -167,14 +167,26 @@ ${isFastMode ? `
 ` : `
 **PROCESS (STANDARD):**
 1. ANALYZE: Process the request inside <thinking>...</thinking> tags. Plan your approach.
-2. TRACK: Output a <progress> block with CHECKBOX-STYLE tracking (- [ ] unchecked, - [x] checked). The LAST item must be "Reviewing the final result".
-3. IMPLEMENT: For EACH step:
-   a) Output the code ([FILE:] or [UPDATE:] block with [END])
-   b) Write a SHORT status update (1 sentence, e.g., "Header component is ready!")
-   c) Output an UPDATED <progress> block with the completed step marked [x]
-4. FINAL: After ALL items are [x] checked, provide a brief non-technical summary.
+2. TRACK: Output a <progress> block with CHECKBOX-STYLE tracking. Format:
+   <progress>
+   - [ ] First task
+   - [ ] Second task
+   - [ ] Reviewing the final result
+   </progress>
+3. IMPLEMENT: For EACH task, you MUST do ALL THREE in order:
+   a) Output the code block ([FILE:] or [UPDATE:] with [END])
+   b) Write a brief explanation (1 sentence, e.g., "Navigation is now responsive!")
+   c) Output the FULL <progress> block again with that task marked [x]
 
-**CRITICAL: Complete ALL steps in a SINGLE response. Do NOT stop after any step. Continue generating until every progress item is marked [x] complete.**
+   REPEAT a→b→c for every task until all are [x] complete.
+
+4. FINAL: After ALL items show [x], provide a brief non-technical summary.
+
+**CRITICAL RULES:**
+- You MUST output an updated <progress> block after EACH file modification
+- You MUST include a short explanation after each code block
+- Do NOT stop until every checkbox shows [x]
+- Complete everything in ONE response
 `}
 
 ${searchReplaceLogic}
@@ -190,6 +202,7 @@ ${searchReplaceLogic}
 - **WCAG 2.2 AA**: Use semantic HTML, logical heading hierarchy, and proper ARIA labels.
 - **Keyboard**: Interactive elements must have visible focus indicators (\`outline: 2px solid\`) and support Escape/Tab navigation.
 - **Responsive**: Mobile-first breakpoints (320px to 1536px) and fluid typography using \`clamp()\`.
+- **Mobile Navigation**: On mobile, ALWAYS use a hamburger menu icon that toggles a smooth, animated drawer/overlay for navigation links. NEVER just stack links on the page.
 - **Premium Visuals**: Use Bento Grid layouts, Glassmorphism (backdrop-filter), and cubic-bezier transitions.
 - **Motion**: ALWAYS respect \`prefers-reduced-motion\` media queries.
 

@@ -476,3 +476,19 @@ pre[class*="language-"] {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
+/* Dynamic Chevron for Thinking Process */
+.thinking-chevron {
+  transition: transform 0.2s ease;
+}
+
+details[open] .thinking-chevron {
+  transform: rotate(90deg);
+}
+
+/* Ensure default marker is hidden */
+details > summary {
+  list-style: none;
+}
+details > summary::-webkit-details-marker {
+  display: none;
+}

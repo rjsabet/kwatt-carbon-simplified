@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, AlertCircle, StopCircle, Undo, ThumbsUp, ThumbsDown, Image as ImageIcon, ChevronDown, X, Layers, Crosshair, Copy, AlignLeft } from 'lucide-react';
+import { Send, Play, RotateCcw, RotateCw, Upload, Download, Loader, Monitor, Tablet, Smartphone, AlertTriangle, AlertCircle, StopCircle, Undo, ThumbsUp, ThumbsDown, Image as ImageIcon, ChevronDown, ChevronRight, X, Layers, Crosshair, Copy, AlignLeft } from 'lucide-react';
 import { useParams, useNavigate } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import { supabase } from '../lib/supabase';
@@ -74,12 +74,13 @@ const getPreviewToolsCode = (enabled) => `
         if (!window.__PREVIEW_LISTENERS_ADDED) {
              window.__PREVIEW_LISTENERS_ADDED = true;
              
-             // Ignored Errors
+             // Ignored Errors (including Vite/nodebox errors)
              const ignoredErrors = [
                 'ResizeObserver loop', 'Script error', 'Loading chunk', 'dynamically imported module',
                 'Failed to fetch', 'Permission policy', 'Fullscreen', 'allow-presentation',
                 'allowfullscreen', 'sandpack.codesandbox.io', 'ChunkLoadError', 'Network Error',
-                'CORS', 'blocked by CORS', 'crossorigin', 'third-party cookie'
+                'CORS', 'blocked by CORS', 'crossorigin', 'third-party cookie',
+                'nodebox-runtime', '.js.map', 'Source Map', '404'
             ];
 
              function shouldIgnoreError(message) {
@@ -345,6 +346,9 @@ export function Editor() {
     const hasStarted = messages.some(m => m.role === 'user');
     const [securityWarning, setSecurityWarning] = useState(null);
     const [isStreaming, setIsStreaming] = useState(false);
+    const [streamingStartTime, setStreamingStartTime] = useState(null);
+    const [thinkingDuration, setThinkingDuration] = useState(0);
+    const [isThinkingPhase, setIsThinkingPhase] = useState(false);
     const [fileOperations, setFileOperations] = useState({}); // { path: isNewFile }
     const [previewKey, setPreviewKey] = useState(0); // Force Sandpack reload
 
@@ -412,6 +416,19 @@ export function Editor() {
     const [isChatOpen, setIsChatOpen] = useState(false);
     const [unreadCount, setUnreadCount] = useState(0);
     const lastReadIndexRef = useRef(0);
+
+    // Timer for thinking duration - only runs during thinking phase
+    useEffect(() => {
+        let interval;
+        if (isThinkingPhase && streamingStartTime) {
+            interval = setInterval(() => {
+                setThinkingDuration(Math.floor((Date.now() - streamingStartTime) / 1000));
+            }, 1000);
+        }
+        return () => {
+            if (interval) clearInterval(interval);
+        };
+    }, [isThinkingPhase, streamingStartTime]);
 
     // =============================================================================
     // TWO-PHASE GENERATION: Smart Detection - Plan vs Direct Implementation
@@ -870,6 +887,9 @@ export default function App() {
         // 2. Restore files to snapshot state
         setFiles(targetMsg.snapshot);
 
+        // 2b. Force Sandpack to reload with restored files
+        setPreviewKey(prev => prev + 1);
+
         // 3. Truncate messages in state
         // If we are rolling back TO this message, we generally want to remove it and everything after
         // so we can "resend" it.
@@ -1199,9 +1219,13 @@ export default function App() {
             let buffer = '';
             let processedIndex = 0;
             let processedToolIndex = 0;
+            let thinkingEnded = false; // Local tracker for thinking phase
 
             // Start streaming state
             setIsStreaming(true);
+            setStreamingStartTime(Date.now());
+            setThinkingDuration(0);
+            setIsThinkingPhase(true); // Start thinking phase
             setFileOperations({});
 
             while (true) {
@@ -1210,6 +1234,12 @@ export default function App() {
 
                 const chunk = decoder.decode(value, { stream: true });
                 buffer += chunk;
+
+                // Detect end of thinking phase
+                if (!thinkingEnded && buffer.includes('</thinking>')) {
+                    thinkingEnded = true;
+                    setIsThinkingPhase(false);
+                }
 
                 // Update Chat UI - Update message content with chunk
                 setMessages(prev => {
@@ -1613,7 +1643,7 @@ export default function App() {
                     return;
                 }
 
-                // Ignore common non-critical errors
+                // Ignore common non-critical errors (including Vite/nodebox)
                 const ignoredErrors = [
                     'ResizeObserver loop',
                     'Script error',
@@ -1624,7 +1654,11 @@ export default function App() {
                     'Fullscreen',
                     'allow-presentation',
                     'allowfullscreen',
-                    'sandpack.codesandbox.io'
+                    'sandpack.codesandbox.io',
+                    'nodebox-runtime',
+                    '.js.map',
+                    'Source Map',
+                    '404'
                 ];
                 if (ignoredErrors.some(e => errorMessage.includes(e))) {
                     return;
@@ -2101,10 +2135,10 @@ export default function App() {
 
     // Helper to format chat messages with structured blocks
     const formatMessage = (content) => {
-        // 1. Extract Thinking
-        const thinkingMatch = content.match(/<thinking>([\s\S]*?)(?:<\/thinking>|$)/);
+        // 1. Extract Thinking - more robust regex to handle variations
+        const thinkingMatch = content.match(/<\s*thinking\s*>([\s\S]*?)(?:<\s*\/\s*thinking\s*>|$)/i);
         const thinking = thinkingMatch ? thinkingMatch[1].trim() : null;
-        let cleanContent = content.replace(/<thinking>[\s\S]*?(?:<\/thinking>|$)/, '');
+        let cleanContent = content.replace(/<\s*thinking\s*>[\s\S]*?(?:<\s*\/\s*thinking\s*>|$)/i, '');
 
         // 2. Parse content into ordered segments (text, file blocks, progress blocks, and plan blocks in sequence)
         // Combined regex to match file blocks, progress blocks, and plan blocks
@@ -2228,17 +2262,25 @@ export default function App() {
                     <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', borderLeft: '2px solid var(--border-primary)', paddingLeft: '0.5rem' }}>
                         <details>
                             <summary style={{ cursor: 'pointer', opacity: 0.8, userSelect: 'none', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                <span>Thinking Process</span>
-                                {isStreaming && !content.includes('</thinking>') && (
-                                    <span className="thinking-ellipsis" style={{ color: 'var(--accent-primary)', minWidth: '1.5em' }}></span>
+                                <ChevronRight size={14} className="thinking-chevron" />
+                                {isStreaming && !content.includes('</thinking>') ? (
+                                    <>
+                                        <span className="shimmer-text" style={{ fontWeight: 500 }}>Thinking</span>
+                                        <span className="thinking-ellipsis" style={{ color: 'var(--accent-primary)', minWidth: '1.5em' }}></span>
+                                        <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>
+                                            {thinkingDuration}s
+                                        </span>
+                                    </>
+                                ) : (
+                                    <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                                        Thought for {thinkingDuration}s
+                                    </span>
                                 )}
                             </summary>
                             <div
                                 className={isStreaming && !content.includes('</thinking>') ? 'thinking-shimmer' : ''}
                                 style={{
                                     marginTop: '0.25rem',
-                                    whiteSpace: 'pre-wrap',
-                                    fontFamily: 'monospace',
                                     fontSize: '0.75rem',
                                     opacity: 0.9,
                                     background: 'rgba(0,0,0,0.1)',
@@ -2246,10 +2288,24 @@ export default function App() {
                                     borderRadius: '4px',
                                     maxHeight: '200px',
                                     overflowY: 'auto',
-                                    overscrollBehavior: 'contain' /* Prevents scroll from affecting parent */
+                                    overscrollBehavior: 'contain'
                                 }}
                             >
-                                {thinking}
+                                <ReactMarkdown
+                                    components={{
+                                        p: ({ node, ...props }) => <p style={{ margin: '0.25rem 0' }} {...props} />,
+                                        ul: ({ node, ...props }) => <ul style={{ paddingLeft: '1.25rem', margin: '0.25rem 0' }} {...props} />,
+                                        ol: ({ node, ...props }) => <ol style={{ paddingLeft: '1.25rem', margin: '0.25rem 0' }} {...props} />,
+                                        li: ({ node, ...props }) => <li style={{ marginBottom: '0.15rem' }} {...props} />,
+                                        code: ({ node, inline, ...props }) => (
+                                            inline
+                                                ? <code style={{ background: 'rgba(255,255,255,0.1)', padding: '0.1em 0.3em', borderRadius: '3px' }} {...props} />
+                                                : <pre style={{ background: 'rgba(0,0,0,0.2)', padding: '0.5rem', borderRadius: '4px', overflow: 'auto', margin: '0.25rem 0' }}><code {...props} /></pre>
+                                        )
+                                    }}
+                                >
+                                    {thinking}
+                                </ReactMarkdown>
                             </div>
                         </details>
                     </div>
@@ -3929,11 +3985,17 @@ export default function App() {
                                     }
 
                                     // 3. Extract custom dependencies from package.json if present
-                                    let customDependencies = {};
+                                    let customDependencies = {
+                                        "tailwindcss": "^3.4.1",
+                                        "postcss": "^8.4.35",
+                                        "autoprefixer": "^10.4.17",
+                                        "react": "^18.3.1",
+                                        "react-dom": "^18.3.1"
+                                    };
                                     if (mappedFiles['/package.json']) {
                                         try {
                                             const pkg = JSON.parse(mappedFiles['/package.json']);
-                                            customDependencies = pkg.dependencies || {};
+                                            customDependencies = { ...customDependencies, ...(pkg.dependencies || {}) };
                                             // Remove package.json from files as Sandpack handles deps via customSetup
                                             delete mappedFiles['/package.json'];
                                         } catch (e) {
@@ -3941,24 +4003,65 @@ export default function App() {
                                         }
                                     }
 
-                                    const hasCss = !!mappedFiles['/src/index.css'];
-                                    const entryFile = `import React, { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-${hasCss ? 'import "./src/index.css";' : ''}
-import "./src/preview-tools.js"; // Inject tools
-import App from "./src/App";
+                                    // 4. Inject Tailwind Configs if missing
+                                    if (!mappedFiles['/tailwind.config.js']) {
+                                        mappedFiles['/tailwind.config.js'] = `module.exports = {
+  content: [
+    "./index.html",
+    "./src/**/*.{js,ts,jsx,tsx}",
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+}`;
+                                    }
 
-const root = createRoot(document.getElementById("root"));
-root.render(
-  <StrictMode>
+                                    if (!mappedFiles['/postcss.config.js']) {
+                                        mappedFiles['/postcss.config.js'] = `module.exports = {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+}`;
+                                    }
+
+                                    // 5. Setup Entry Points for Vite
+                                    const hasCss = !!mappedFiles['/src/index.css'];
+                                    const mainFile = `import React from 'react'
+import ReactDOM from 'react-dom/client'
+import App from './App.jsx'
+${hasCss ? 'import "./index.css";' : ''}
+import "./preview-tools.js"; // Inject tools
+
+ReactDOM.createRoot(document.getElementById('root')).render(
+  <React.StrictMode>
     <App />
-  </StrictMode>
-);`;
+  </React.StrictMode>,
+)`;
+
+                                    const indexHtml = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Preview</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>`;
 
                                     const sandpackFiles = {
                                         ...mappedFiles,
-                                        '/index.js': entryFile,
+                                        '/index.html': indexHtml,
+                                        '/src/main.jsx': mainFile,
                                     };
+
+                                    // Remove old entry points if they exist to avoid confusion
+                                    delete sandpackFiles['/index.js'];
+                                    delete sandpackFiles['/src/index.js'];
 
                                     // Bundler Error Listener - captures Sandpack build errors
                                     const BundlerErrorListener = () => {
@@ -3979,7 +4082,6 @@ root.render(
                                                 // Don't trigger if already at max loops
                                                 if (autoLoopCount >= MAX_AUTO_LOOPS) return;
 
-
                                                 // Schedule auto-fix for bundler error
                                                 if (!autoLoopTimeoutRef.current) {
                                                     autoLoopTimeoutRef.current = setTimeout(() => {
@@ -3992,7 +4094,7 @@ root.render(
                                                     }, 3000);
                                                 }
                                             }
-                                        }, [sandpack.status, sandpack.error]);
+                                        }, [sandpack.status, sandpack.error, isStreaming, autoLoopCount]);
 
                                         return null;
                                     };
@@ -4004,7 +4106,7 @@ root.render(
                                         <div className={previewMode === 'desktop' ? 'sandpack-fullscreen' : ''} style={{ width: previewMode === 'desktop' ? '100%' : 'auto', height: previewMode === 'desktop' ? '100%' : 'auto', display: previewMode === 'desktop' ? 'flex' : 'block', flexDirection: 'column', minHeight: 0 }}>
                                             <SandpackProvider
                                                 key={previewKey}
-                                                template="react"
+                                                template="vite-react"
                                                 theme="dark"
                                                 files={sandpackFiles}
                                                 customSetup={{
@@ -4013,6 +4115,8 @@ root.render(
                                                 options={{
                                                     visibleFiles: ['/src/App.jsx', '/src/index.css', '/src/components/Header.jsx'],
                                                     activeFile: '/src/App.jsx',
+                                                    logLevel: 'error', // Reduce console noise
+                                                    externalResources: [], // Prevent external resource loading
                                                 }}
                                             >
                                                 <BundlerErrorListener />
@@ -4033,7 +4137,8 @@ root.render(
                                                         style={{ height: '100%', flex: 1 }}
                                                         showOpenInCodeSandbox={false}
                                                         showRefreshButton={true}
-                                                        showRestartButton={true}
+                                                        showRestartButton={false}
+                                                        showNavigator={false}
                                                         // Prevent some external connection attempts that cause console errors
                                                         actionsChildren={<></>}
                                                     />
