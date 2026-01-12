@@ -675,11 +675,10 @@ export function Editor() {
                     .select('input_tokens')
                     .eq('project_id', id)
                     .order('created_at', { ascending: false })
-                    .limit(1)
-                    .single();
+                    .limit(1);
 
-                if (usageData) {
-                    setCurrentContextTokens(usageData.input_tokens);
+                if (usageData && usageData.length > 0) {
+                    setCurrentContextTokens(usageData[0].input_tokens);
                 }
 
             } catch (err) {
@@ -916,8 +915,8 @@ export default function App() {
         // Check token limit before sending
         if (!canUseTokens()) {
             setMessages(prev => [...prev, {
-                role: 'assistant',
-                content: "You've reached your plan's token limit. Please upgrade your plan or wait for your monthly reset to continue."
+                role: 'system',
+                content: "You've reached your plan's token limit. Please upgrade your plan or wait for the next billing cycle to continue."
             }]);
             return;
         }
@@ -1169,6 +1168,16 @@ export default function App() {
 
             if (!response.ok) {
                 const errorText = await response.text();
+                // Handle Token Limit Error Gracefully
+                if (response.status === 403 && errorText.includes("Token limit exceeded")) {
+                    setMessages(prev => [...prev, {
+                        role: 'system',
+                        content: "You've reached your plan's token limit. Please upgrade your plan or wait for the next billing cycle to continue."
+                    }]);
+                    setIsStreaming(false);
+                    return;
+                }
+
                 console.error('Chat API Error:', response.status, errorText);
                 throw new Error(`AI Error (${response.status}): ${errorText}`);
             }

@@ -13,7 +13,7 @@ export class RateLimitError extends Error {
     }
 }
 
-export const initiateHosting = async (projectId, domain, plan, files) => {
+export const initiateHosting = async (projectId, domain, plan, files, emailRecords = null) => {
     // Filter binary files if needed, similar to original logic
     const BINARY_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.webp', '.mp4', '.webm', '.mp3', '.pdf', '.woff', '.woff2', '.ttf'];
     const payloadFiles = files
@@ -26,7 +26,8 @@ export const initiateHosting = async (projectId, domain, plan, files) => {
             projectId,
             domain,
             plan,
-            files: payloadFiles
+            files: payloadFiles,
+            emailRecords // Pass email records for MX, SPF, DKIM
         }
     });
 

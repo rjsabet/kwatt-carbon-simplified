@@ -34,7 +34,75 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
     const [existingLiveProject, setExistingLiveProject] = useState(null);
     const [rateLimitStatus, setRateLimitStatus] = useState(null);
 
+    // Email service records state
+    const [hasEmailService, setHasEmailService] = useState(null); // null = not answered, true/false
+    const [emailRecords, setEmailRecords] = useState({
+        mx: [{ priority: '', value: '' }],
+        spf: '',
+        dkim: [{ selector: '', value: '' }]
+    });
+    const [emailValidationErrors, setEmailValidationErrors] = useState({});
+    const [showSkipEmailWarning, setShowSkipEmailWarning] = useState(false);
+
     const { subscription, canDeploy } = useSubscription();
+
+    // Email records validation - all fields are optional
+    // Only validates format when user provides data
+    const validateEmailRecords = () => {
+        const errors = {};
+
+        // Validate MX records - only check format if BOTH priority and value are provided
+        emailRecords.mx.forEach((mx, i) => {
+            const hasPriority = mx.priority !== '' && mx.priority !== undefined;
+            const hasValue = mx.value && mx.value.trim() !== '';
+
+            // Only validate if user is trying to add a record (has both fields)
+            if (hasPriority && hasValue) {
+                if (isNaN(Number(mx.priority)) || Number(mx.priority) < 0 || Number(mx.priority) > 100) {
+                    errors[`mx_${i}_priority`] = 'Priority must be 0-100';
+                }
+                if (!mx.value.includes('.')) {
+                    errors[`mx_${i}_value`] = 'Invalid mail server';
+                }
+            }
+            // Warn if only one field is filled (incomplete record)
+            else if (hasPriority && !hasValue) {
+                errors[`mx_${i}_value`] = 'Add mail server or clear priority';
+            }
+            else if (!hasPriority && hasValue) {
+                errors[`mx_${i}_priority`] = 'Add priority or clear value';
+            }
+        });
+
+        // Validate SPF format (if provided)
+        if (emailRecords.spf && emailRecords.spf.trim() && !emailRecords.spf.trim().startsWith('v=spf1')) {
+            errors.spf = 'SPF must start with "v=spf1"';
+        }
+
+        // Validate DKIM - only check if BOTH selector and value are provided
+        emailRecords.dkim.forEach((dkim, i) => {
+            const hasSelector = dkim.selector && dkim.selector.trim() !== '';
+            const hasValue = dkim.value && dkim.value.trim() !== '';
+
+            if (hasValue && !hasSelector) {
+                errors[`dkim_${i}_selector`] = 'Add selector or clear value';
+            }
+            if (hasSelector && !hasValue) {
+                errors[`dkim_${i}_value`] = 'Add value or clear selector';
+            }
+        });
+
+        setEmailValidationErrors(errors);
+        return Object.keys(errors).length === 0;
+    };
+
+    // Check if email records have any meaningful data
+    const hasEmailRecordsData = () => {
+        const hasMx = emailRecords.mx.some(mx => mx.priority && mx.value);
+        const hasSpf = emailRecords.spf.trim().length > 0;
+        const hasDkim = emailRecords.dkim.some(dkim => dkim.selector && dkim.value);
+        return hasMx || hasSpf || hasDkim;
+    };
 
     // Different step configurations for new deployment vs live project
     // Pro users skip the PACKAGING step entirely
@@ -43,11 +111,13 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
         { id: 'STATS', label: 'Web App Stats' },
     ] : isPro ? [
         { id: 'DOMAIN_SELECTION', label: 'Domain/Hosting' },
+        { id: 'EMAIL_CONFIG', label: 'Email' },
         { id: 'DNS_CONFIG', label: 'DNS/Config' },
         { id: 'POLLING', label: 'Verify' },
     ] : [
         { id: 'PACKAGING', label: 'Package' },
         { id: 'DOMAIN_SELECTION', label: 'Domain/Hosting' },
+        { id: 'EMAIL_CONFIG', label: 'Email' },
         { id: 'DNS_CONFIG', label: 'DNS/Config' },
         { id: 'POLLING', label: 'Verify' },
     ];
@@ -61,20 +131,22 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
         if (step === 'SUCCESS') return STEPS.length;
 
         // Pro users have different step indices (no PACKAGING step)
+        // DOMAIN_SELECTION(0) → EMAIL_CONFIG(1) → DNS_CONFIG(2) → POLLING(3)
         if (isPro) {
-            if (step === 'DOMAIN_SELECTION') return 0;
-            if (step === 'INSTRUCTIONS' || step === 'HOSTING_INPUT') return 1;
-            if (step === 'POLLING' || step === 'POLLING_TIMEOUT' || step === 'DNS_MISMATCH' || step === 'FINALIZING') return 2;
+            if (step === 'DOMAIN_SELECTION' || step === 'HOSTING_INPUT') return 0;
+            if (step === 'EMAIL_CHECK' || step === 'EMAIL_RECORDS') return 1;
+            if (step === 'INSTRUCTIONS') return 2;
+            if (step === 'POLLING' || step === 'POLLING_TIMEOUT' || step === 'DNS_MISMATCH' || step === 'FINALIZING') return 3;
             return 0;
         }
 
         // Non-Pro users have PACKAGING as first step
-        if (step === 'FINALIZING') return 3; // Treat as Verify (index 3)
+        // PACKAGING(0) → DOMAIN_SELECTION(1) → EMAIL_CONFIG(2) → DNS_CONFIG(3) → POLLING(4)
         if (step === 'PACKAGING') return 0;
-        if (step === 'DOMAIN_SELECTION') return 1;
-        if (step === 'INSTRUCTIONS') return 2; // Map INSTRUCTIONS to DNS/Config (index 2)
-        if (step === 'HOSTING_INPUT') return 2; // Map HOSTING_INPUT to DNS/Config (index 2)
-        if (step === 'POLLING' || step === 'POLLING_TIMEOUT' || step === 'DNS_MISMATCH') return 3;
+        if (step === 'DOMAIN_SELECTION' || step === 'HOSTING_INPUT') return 1;
+        if (step === 'EMAIL_CHECK' || step === 'EMAIL_RECORDS') return 2;
+        if (step === 'INSTRUCTIONS') return 3;
+        if (step === 'POLLING' || step === 'POLLING_TIMEOUT' || step === 'DNS_MISMATCH' || step === 'FINALIZING') return 4;
         return 0;
     };
 
@@ -333,14 +405,15 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
         }
     };
 
-    const handleHostingSubmit = async () => {
+    const handleHostingSubmit = async (withEmailRecords = null) => {
         if (!domain) return setError("Domain is required");
         setLoading(true);
         setError(null);
         setRateLimitInfo(null);
         try {
-            // 1. Initiate Hosting (Mock Payment + S3/ACM/Zone)
-            const result = await initiateHosting(projectId, domain, plan, files);
+            // 1. Initiate Hosting (Mock Payment + S3/ACM/Zone + Email Records)
+            const emailData = withEmailRecords && hasEmailRecordsData() ? withEmailRecords : null;
+            const result = await initiateHosting(projectId, domain, plan, files, emailData);
             setAwsData(result);
             setStep('INSTRUCTIONS');
         } catch (err) {
@@ -856,16 +929,326 @@ export function DeploymentModal({ isOpen, onClose, projectId, files, projectName
                             {/* Removed Payment UI */}
 
                             <button
-                                onClick={handleHostingSubmit}
+                                onClick={() => {
+                                    if (!domain) {
+                                        setError("Domain is required");
+                                        return;
+                                    }
+                                    setError(null);
+                                    setStep('EMAIL_CHECK');
+                                }}
                                 disabled={loading}
                                 className="deploy-btn-primary"
                                 style={{ marginBottom: '1rem' }}
                             >
-                                {loading ? <Loader className="animate-spin" size={20} /> : <>Continue to DNS <ArrowRight size={18} /></>}
+                                {loading ? <Loader className="animate-spin" size={20} /> : <>Continue <ArrowRight size={18} /></>}
                             </button>
 
                             <p className="deploy-center-text" style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
                                 By continuing, you agree to our <a href="#" className="underline hover:text-white">Privacy Policy</a> and <a href="#" className="underline hover:text-white">Terms of Usage</a>.
+                            </p>
+                        </div>
+                    )}
+
+                    {/* EMAIL_CHECK Step - Ask if user has email on domain */}
+                    {step === 'EMAIL_CHECK' && (
+                        <div className="deploy-step-container" style={{ textAlign: 'center' }}>
+                            {!showSkipEmailWarning ? (
+                                <>
+                                    <h3 className="deploy-modal-title" style={{ fontSize: '1.1rem', marginBottom: '0.5rem' }}>
+                                        Do you have email connected to this domain?
+                                    </h3>
+                                    <p className="plan-desc" style={{ marginBottom: '1.5rem', maxWidth: '400px', margin: '0 auto 1.5rem' }}>
+                                        If you use email with <strong>{domain}</strong> (like you@{domain}), you'll need to transfer your email records to keep it working after changing nameservers.
+                                    </p>
+
+                                    <div style={{ display: 'flex', gap: '1rem', justifyContent: 'center', marginBottom: '1.5rem' }}>
+                                        <button
+                                            onClick={() => {
+                                                setHasEmailService(true);
+                                                setStep('EMAIL_RECORDS');
+                                            }}
+                                            className="deploy-btn-secondary"
+                                            style={{ padding: '1rem 1.5rem', flex: '0 0 auto' }}
+                                        >
+                                            Yes, I have email
+                                        </button>
+                                        <button
+                                            onClick={() => setShowSkipEmailWarning(true)}
+                                            className="deploy-btn-primary"
+                                            style={{ padding: '1rem 1.5rem', flex: '0 0 auto' }}
+                                        >
+                                            No, skip this
+                                        </button>
+                                    </div>
+
+                                    <button
+                                        onClick={() => setStep('HOSTING_INPUT')}
+                                        style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '0.875rem' }}
+                                    >
+                                        ← Back to domain
+                                    </button>
+                                </>
+                            ) : (
+                                <>
+                                    <div style={{
+                                        background: 'rgba(234, 179, 8, 0.1)',
+                                        border: '1px solid rgba(234, 179, 8, 0.3)',
+                                        borderRadius: '8px',
+                                        padding: '1.25rem',
+                                        marginBottom: '1.5rem'
+                                    }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.75rem', justifyContent: 'center' }}>
+                                            <AlertCircle size={20} style={{ color: '#eab308' }} />
+                                            <h3 style={{ fontSize: '1rem', fontWeight: 600, color: '#fde047', margin: 0 }}>
+                                                Are you sure?
+                                            </h3>
+                                        </div>
+                                        <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', margin: 0, lineHeight: 1.5 }}>
+                                            If <strong>{domain}</strong> has an email service connected (like Google Workspace, Microsoft 365, or any email provider) and you don't enter your email records, <strong style={{ color: '#fde047' }}>you may stop receiving emails</strong> after changing nameservers.
+                                        </p>
+                                    </div>
+
+                                    <div style={{ display: 'flex', gap: '1rem', justifyContent: 'center' }}>
+                                        <button
+                                            onClick={() => setShowSkipEmailWarning(false)}
+                                            className="deploy-btn-secondary"
+                                            style={{ padding: '0.75rem 1.25rem', flex: '0 0 auto' }}
+                                        >
+                                            Go back
+                                        </button>
+                                        <button
+                                            onClick={() => {
+                                                setShowSkipEmailWarning(false);
+                                                setHasEmailService(false);
+                                                handleHostingSubmit(null);
+                                            }}
+                                            className="deploy-btn-primary"
+                                            style={{ padding: '0.75rem 1.25rem', flex: '0 0 auto', background: 'rgba(234, 179, 8, 0.2)', borderColor: 'rgba(234, 179, 8, 0.4)' }}
+                                            disabled={loading}
+                                        >
+                                            {loading ? <Loader className="animate-spin" size={18} /> : "I understand, skip anyway"}
+                                        </button>
+                                    </div>
+                                </>
+                            )}
+                        </div>
+                    )}
+
+                    {/* EMAIL_RECORDS Step - Collect MX, SPF, DKIM records */}
+                    {step === 'EMAIL_RECORDS' && (
+                        <div className="deploy-step-container" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                            <div className="deploy-center-text">
+                                <h3 className="deploy-modal-title" style={{ fontSize: '1.1rem' }}>Transfer Your Email Records</h3>
+                                <p className="plan-desc" style={{ marginBottom: '0.5rem' }}>
+                                    Copy your existing email records from your current domain provider. <strong>Only add the records you have</strong> — not all providers use every type.
+                                </p>
+                                <p className="plan-desc" style={{ marginBottom: '1rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                                    Leave any section empty if you don't have that record type.
+                                </p>
+
+                                <div style={{ display: 'flex', justifyContent: 'center', gap: '1.5rem', marginBottom: '0.5rem' }}>
+                                    {[
+                                        { name: 'GoDaddy', url: 'https://www.godaddy.com/help/view-my-dns-settings-19182', domain: 'godaddy.com' },
+                                        { name: 'Namecheap', url: 'https://www.namecheap.com/support/knowledgebase/article.aspx/767/10/how-to-change-dns-for-a-domain/', domain: 'namecheap.com' },
+                                        { name: 'Squarespace', url: 'https://support.squarespace.com/hc/en-us/articles/360002101888', domain: 'squarespace.com' },
+                                        { name: 'Cloudflare', url: 'https://developers.cloudflare.com/dns/manage-dns-records/how-to/create-dns-records/', domain: 'cloudflare.com' },
+                                    ].map(r => (
+                                        <a
+                                            key={r.name}
+                                            href={r.url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            title={`View DNS records on ${r.name}`}
+                                            className="opacity-70 hover:opacity-100 transition-opacity"
+                                            style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', textDecoration: 'none' }}
+                                        >
+                                            <img src={`https://www.google.com/s2/favicons?domain=${r.domain}&sz=32`} alt={r.name} style={{ width: '24px', height: '24px', borderRadius: '4px' }} />
+                                            <span style={{ fontSize: '0.65rem', color: 'var(--text-secondary)', fontWeight: 500 }}>{r.name}</span>
+                                        </a>
+                                    ))}
+                                </div>
+                            </div>
+
+                            {/* MX Records */}
+                            <div style={{ background: 'var(--bg-tertiary)', borderRadius: '8px', padding: '1rem', border: '1px solid var(--border-primary)' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                                    <label className="deploy-label" style={{ margin: 0 }}>MX Records <span style={{ fontWeight: 400, color: 'var(--text-muted)', fontSize: '0.7rem' }}>(Optional)</span></label>
+                                </div>
+                                <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.75rem' }}>
+                                    Example: Priority <code style={{ background: 'rgba(0,0,0,0.3)', padding: '2px 6px', borderRadius: '4px' }}>10</code>, Value <code style={{ background: 'rgba(0,0,0,0.3)', padding: '2px 6px', borderRadius: '4px' }}>aspmx.l.google.com</code>
+                                </p>
+                                {emailRecords.mx.map((mx, i) => (
+                                    <div key={i} style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem', alignItems: 'flex-start' }}>
+                                        <div style={{ flex: '0 0 80px' }}>
+                                            <input
+                                                type="number"
+                                                placeholder="10"
+                                                value={mx.priority}
+                                                onChange={e => {
+                                                    const newMx = [...emailRecords.mx];
+                                                    newMx[i].priority = e.target.value;
+                                                    setEmailRecords({ ...emailRecords, mx: newMx });
+                                                }}
+                                                className="deploy-input"
+                                                style={{ padding: '0.5rem', fontSize: '0.875rem' }}
+                                            />
+                                            {emailValidationErrors[`mx_${i}_priority`] && (
+                                                <span style={{ fontSize: '0.65rem', color: '#ef4444' }}>{emailValidationErrors[`mx_${i}_priority`]}</span>
+                                            )}
+                                        </div>
+                                        <div style={{ flex: 1 }}>
+                                            <input
+                                                type="text"
+                                                placeholder="mail.example.com"
+                                                value={mx.value}
+                                                onChange={e => {
+                                                    const newMx = [...emailRecords.mx];
+                                                    newMx[i].value = e.target.value;
+                                                    setEmailRecords({ ...emailRecords, mx: newMx });
+                                                }}
+                                                className="deploy-input"
+                                                style={{ padding: '0.5rem', fontSize: '0.875rem' }}
+                                            />
+                                            {emailValidationErrors[`mx_${i}_value`] && (
+                                                <span style={{ fontSize: '0.65rem', color: '#ef4444' }}>{emailValidationErrors[`mx_${i}_value`]}</span>
+                                            )}
+                                        </div>
+                                        {emailRecords.mx.length > 1 && (
+                                            <button
+                                                onClick={() => {
+                                                    const newMx = emailRecords.mx.filter((_, idx) => idx !== i);
+                                                    setEmailRecords({ ...emailRecords, mx: newMx });
+                                                }}
+                                                style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.5rem' }}
+                                            >
+                                                <X size={16} />
+                                            </button>
+                                        )}
+                                    </div>
+                                ))}
+                                <button
+                                    onClick={() => setEmailRecords({ ...emailRecords, mx: [...emailRecords.mx, { priority: '', value: '' }] })}
+                                    style={{ background: 'transparent', border: '1px dashed var(--border-primary)', borderRadius: '6px', color: 'var(--text-secondary)', cursor: 'pointer', padding: '0.5rem', width: '100%', fontSize: '0.75rem' }}
+                                >
+                                    + Add another MX record
+                                </button>
+                            </div>
+
+                            {/* SPF Record */}
+                            <div style={{ background: 'var(--bg-tertiary)', borderRadius: '8px', padding: '1rem', border: '1px solid var(--border-primary)' }}>
+                                <label className="deploy-label">SPF Record <span style={{ fontWeight: 400, color: 'var(--text-muted)', fontSize: '0.7rem' }}>(Optional)</span></label>
+                                <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.75rem' }}>
+                                    Example: <code style={{ background: 'rgba(0,0,0,0.3)', padding: '2px 6px', borderRadius: '4px' }}>v=spf1 include:_spf.google.com ~all</code>
+                                </p>
+                                <input
+                                    type="text"
+                                    placeholder="v=spf1 include:_spf.google.com ~all"
+                                    value={emailRecords.spf}
+                                    onChange={e => setEmailRecords({ ...emailRecords, spf: e.target.value })}
+                                    className="deploy-input"
+                                    style={{ fontSize: '0.875rem' }}
+                                />
+                                {emailValidationErrors.spf && (
+                                    <span style={{ fontSize: '0.65rem', color: '#ef4444', display: 'block', marginTop: '0.25rem' }}>{emailValidationErrors.spf}</span>
+                                )}
+                            </div>
+
+                            {/* DKIM Records */}
+                            <div style={{ background: 'var(--bg-tertiary)', borderRadius: '8px', padding: '1rem', border: '1px solid var(--border-primary)' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                                    <label className="deploy-label" style={{ margin: 0 }}>DKIM Records <span style={{ fontWeight: 400, color: 'var(--text-muted)', fontSize: '0.7rem' }}>(Optional)</span></label>
+                                </div>
+                                <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '0.75rem' }}>
+                                    Example: Selector <code style={{ background: 'rgba(0,0,0,0.3)', padding: '2px 6px', borderRadius: '4px' }}>google</code>, Value <code style={{ background: 'rgba(0,0,0,0.3)', padding: '2px 6px', borderRadius: '4px' }}>google._domainkey.example.com</code>
+                                </p>
+                                {emailRecords.dkim.map((dkim, i) => (
+                                    <div key={i} style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.5rem', alignItems: 'flex-start' }}>
+                                        <div style={{ flex: '0 0 100px' }}>
+                                            <input
+                                                type="text"
+                                                placeholder="selector"
+                                                value={dkim.selector}
+                                                onChange={e => {
+                                                    const newDkim = [...emailRecords.dkim];
+                                                    newDkim[i].selector = e.target.value;
+                                                    setEmailRecords({ ...emailRecords, dkim: newDkim });
+                                                }}
+                                                className="deploy-input"
+                                                style={{ padding: '0.5rem', fontSize: '0.875rem' }}
+                                            />
+                                            {emailValidationErrors[`dkim_${i}_selector`] && (
+                                                <span style={{ fontSize: '0.65rem', color: '#ef4444' }}>{emailValidationErrors[`dkim_${i}_selector`]}</span>
+                                            )}
+                                        </div>
+                                        <div style={{ flex: 1 }}>
+                                            <input
+                                                type="text"
+                                                placeholder="dkim-value.example.com"
+                                                value={dkim.value}
+                                                onChange={e => {
+                                                    const newDkim = [...emailRecords.dkim];
+                                                    newDkim[i].value = e.target.value;
+                                                    setEmailRecords({ ...emailRecords, dkim: newDkim });
+                                                }}
+                                                className="deploy-input"
+                                                style={{ padding: '0.5rem', fontSize: '0.875rem' }}
+                                            />
+                                            {emailValidationErrors[`dkim_${i}_value`] && (
+                                                <span style={{ fontSize: '0.65rem', color: '#ef4444' }}>{emailValidationErrors[`dkim_${i}_value`]}</span>
+                                            )}
+                                        </div>
+                                        {emailRecords.dkim.length > 1 && (
+                                            <button
+                                                onClick={() => {
+                                                    const newDkim = emailRecords.dkim.filter((_, idx) => idx !== i);
+                                                    setEmailRecords({ ...emailRecords, dkim: newDkim });
+                                                }}
+                                                style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '0.5rem' }}
+                                            >
+                                                <X size={16} />
+                                            </button>
+                                        )}
+                                    </div>
+                                ))}
+                                <button
+                                    onClick={() => setEmailRecords({ ...emailRecords, dkim: [...emailRecords.dkim, { selector: '', value: '' }] })}
+                                    style={{ background: 'transparent', border: '1px dashed var(--border-primary)', borderRadius: '6px', color: 'var(--text-secondary)', cursor: 'pointer', padding: '0.5rem', width: '100%', fontSize: '0.75rem' }}
+                                >
+                                    + Add another DKIM record
+                                </button>
+                            </div>
+
+                            {error && (
+                                <div className="deploy-error-box">
+                                    <AlertCircle size={16} />
+                                    <span>{error}</span>
+                                </div>
+                            )}
+
+                            <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
+                                <button
+                                    onClick={() => setStep('EMAIL_CHECK')}
+                                    className="deploy-btn-secondary"
+                                    style={{ flex: 1 }}
+                                >
+                                    Back
+                                </button>
+                                <button
+                                    onClick={() => {
+                                        if (validateEmailRecords()) {
+                                            handleHostingSubmit(emailRecords);
+                                        }
+                                    }}
+                                    disabled={loading}
+                                    className="deploy-btn-primary"
+                                    style={{ flex: 1 }}
+                                >
+                                    {loading ? <Loader className="animate-spin" size={20} /> : <>Continue to DNS <ArrowRight size={18} /></>}
+                                </button>
+                            </div>
+                            <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textAlign: 'center' }}>
+                                Only the records you provide will be added. You can leave all fields empty if unsure.
                             </p>
                         </div>
                     )}

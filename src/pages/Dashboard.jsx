@@ -524,7 +524,7 @@ export function Dashboard() {
                             <div>
                                 <h4 style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.25rem' }}>Create a Project</h4>
                                 <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
-                                    Start by creating a new project from the dashboard. Choose "Web" for React apps.
+                                    Start by creating a new project from the dashboard.
                                 </p>
                             </div>
                         </div>
@@ -536,7 +536,7 @@ export function Dashboard() {
                                 flexShrink: 0
                             }}>2</div>
                             <div>
-                                <h4 style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.25rem' }}>Chat with AI</h4>
+                                <h4 style={{ fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.25rem' }}>Chat with our system</h4>
                                 <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
                                     Use the chat interface to describe what you want to build. Be specific!
                                 </p>

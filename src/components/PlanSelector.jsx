@@ -54,16 +54,29 @@ export function PlanSelector({
     const plansToShow = showFreePlan ? PLANS : PLANS.filter(p => p.id !== 'preview');
 
     return (
-        <div style={{
-            display: compact ? 'flex' : 'grid',
-            gridTemplateColumns: compact ? 'none' : `repeat(${plansToShow.length}, 1fr)`,
-            flexDirection: compact ? 'row' : 'none',
-            overflowX: compact ? 'auto' : 'visible',
-            paddingBottom: compact ? '1rem' : '0', // Space for scrollbar
-            gap: '1rem',
-            width: '100%',
-            scrollSnapType: compact ? 'x mandatory' : 'none'
-        }}>
+        <>
+        <style>{`
+            .plan-selector-grid {
+                display: ${compact ? 'flex' : 'grid'};
+                grid-template-columns: repeat(${plansToShow.length}, 1fr);
+                flex-direction: ${compact ? 'row' : 'initial'};
+                overflow-x: ${compact ? 'auto' : 'visible'};
+                padding-bottom: ${compact ? '1rem' : '0'};
+                gap: 1rem;
+                width: 100%;
+                scroll-snap-type: ${compact ? 'x mandatory' : 'none'};
+            }
+
+            @media (max-width: 768px) {
+                .plan-selector-grid {
+                    grid-template-columns: 1fr !important;
+                    max-height: 60vh;
+                    overflow-y: auto;
+                    padding: 0.5rem;
+                }
+            }
+        `}</style>
+        <div className="plan-selector-grid">
             {plansToShow.map((plan) => {
                 const isSelected = selectedPlan === plan.id;
                 const isCurrent = currentPlan === plan.id;
@@ -228,6 +241,7 @@ export function PlanSelector({
                 );
             })}
         </div>
+        </>
     );
 }
 

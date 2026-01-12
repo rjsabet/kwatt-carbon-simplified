@@ -55,6 +55,45 @@ Deno.serve(async (req) => {
         // Determine if fast mode (skip planning/explanations)
         const isFastMode = mode === 'fast';
 
+        // 1.5 CHECK SUBSCRIPTION & LIMITS
+        // Get subscription
+        const { data: subscription } = await supabase
+            .from('subscriptions')
+            .select('plan, current_period_start')
+            .eq('user_id', user.id)
+            .order('created_at', { ascending: false })
+            .limit(1)
+            .single();
+
+        const currentPlan = subscription?.plan || 'preview';
+        // Default to epoch 0 (lifetime usage) if no subscription period found
+        const periodStart = subscription?.current_period_start || new Date(0).toISOString();
+
+        // Get limits for this plan
+        const { data: limits } = await supabase
+            .from('plan_limits')
+            .select('monthly_tokens')
+            .eq('plan', currentPlan)
+            .single();
+
+        if (limits) {
+            // Get usage via RPC
+            const { data: currentUsage, error: usageError } = await supabase
+                .rpc('get_monthly_token_usage', {
+                    p_user_id: user.id,
+                    p_period_start: periodStart
+                });
+
+            if (!usageError && (currentUsage || 0) >= limits.monthly_tokens) {
+                return new Response(JSON.stringify({
+                    error: "Token limit exceeded. Please upgrade your plan or wait for the next billing cycle to continue."
+                }), {
+                    status: 403,
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+                });
+            }
+        }
+
         // 2. Initialize Bedrock
         const region = Deno.env.get('AWS_REGION') ?? 'us-east-1';
         const accessKeyId = Deno.env.get('AWS_ACCESS_KEY_ID');

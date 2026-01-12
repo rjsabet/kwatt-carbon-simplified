@@ -10,6 +10,12 @@ export function Layout() {
 
     useEffect(() => {
         const checkMobile = () => {
+            // Check if user already acknowledged the mobile modal
+            if (localStorage.getItem('carbon_mobile_acknowledged') === 'true') {
+                setShowMobileModal(false);
+                return;
+            }
+
             // Skip modal for Editor page - it handles its own responsive layout
             const isEditorPage = location.pathname.startsWith('/editor');
             if (isEditorPage) {
@@ -29,6 +35,11 @@ export function Layout() {
         checkMobile();
     }, [location.pathname]);
 
+    const handleMobileModalClose = () => {
+        localStorage.setItem('carbon_mobile_acknowledged', 'true');
+        setShowMobileModal(false);
+    };
+
     return (
         <div className="layout" style={{ height: '100vh', display: 'flex', flexDirection: 'column' }}>
             <TopBar />
@@ -39,11 +50,11 @@ export function Layout() {
             {/* Mobile Experience Modal */}
             <Modal
                 isOpen={showMobileModal}
-                onClose={() => setShowMobileModal(false)}
+                onClose={handleMobileModalClose}
                 title="Mobile App Coming Soon"
                 footer={
                     <button
-                        onClick={() => setShowMobileModal(false)}
+                        onClick={handleMobileModalClose}
                         className="btn btn-primary"
                         style={{ width: '100%' }}
                     >

@@ -4,6 +4,7 @@ import { useAuth } from '../components/AuthProvider';
 import { useNavigate } from 'react-router-dom';
 import { Modal } from '../components/Modal';
 import { supabase } from '../lib/supabase';
+import { Turnstile } from '@marsidev/react-turnstile';
 
 // Carousel slides - replace placeholder images with your actual screenshots
 const CAROUSEL_SLIDES = [
@@ -45,6 +46,10 @@ export function Auth() {
     const [currentSlide, setCurrentSlide] = useState(0);
     const [showTermsModal, setShowTermsModal] = useState(false);
     const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+
+    // Bot protection
+    const [honeypot, setHoneypot] = useState('');
+    const [turnstileToken, setTurnstileToken] = useState('');
 
     const { signIn, signUp } = useAuth();
     const navigate = useNavigate();
@@ -91,9 +96,22 @@ export function Auth() {
                 return;
             }
 
+            // Honeypot check - silently fail if bot fills hidden field
+            if (honeypot) {
+                setError('Unable to create account. Please try again.');
+                return;
+            }
+
+            // Turnstile validation - require token only if Turnstile is configured
+            if (import.meta.env.VITE_TURNSTILE_SITE_KEY && !turnstileToken) {
+                setError('Please complete the security check.');
+                return;
+            }
+
             setLoading(true);
             try {
                 const { data, error } = await signUp(email, password, {
+                    ...(turnstileToken && { captchaToken: turnstileToken }),
                     data: {
                         display_name: `${firstName} ${lastName}`.trim()
                     },
@@ -101,8 +119,8 @@ export function Auth() {
                 });
                 if (error) throw error;
 
-                // Moved plan selection to post-verification (Dashboard)
-                setAuthStep('verification_pending');
+                // Skip email verification - go directly to dashboard
+                navigate('/' + window.location.search);
             } catch (err) {
                 setError(err.message);
             } finally {
@@ -321,6 +339,30 @@ export function Auth() {
                                         <label htmlFor="terms" className="auth-terms-label">
                                             I agree to the <button type="button" onClick={() => setShowTermsModal(true)} className="auth-link-btn">Terms & Conditions</button> and <button type="button" onClick={() => setShowPrivacyModal(true)} className="auth-link-btn">Privacy Policy</button>
                                         </label>
+                                    </div>
+                                )}
+
+                                {/* Honeypot field - hidden from humans, bots will fill it */}
+                                <input
+                                    type="text"
+                                    name="website"
+                                    value={honeypot}
+                                    onChange={(e) => setHoneypot(e.target.value)}
+                                    style={{ position: 'absolute', left: '-9999px', opacity: 0 }}
+                                    tabIndex={-1}
+                                    autoComplete="off"
+                                    aria-hidden="true"
+                                />
+
+                                {/* Cloudflare Turnstile (Signup only) */}
+                                {!isLogin && import.meta.env.VITE_TURNSTILE_SITE_KEY && (
+                                    <div className="auth-turnstile">
+                                        <Turnstile
+                                            siteKey={import.meta.env.VITE_TURNSTILE_SITE_KEY}
+                                            onSuccess={(token) => setTurnstileToken(token)}
+                                            onError={() => setTurnstileToken('')}
+                                            onExpire={() => setTurnstileToken('')}
+                                        />
                                     </div>
                                 )}
 
@@ -816,6 +858,12 @@ export function Auth() {
                     align-items: center;
                     justify-content: center;
                     gap: 0.5rem;
+                }
+
+                .auth-turnstile {
+                    display: flex;
+                    justify-content: center;
+                    margin-top: 0.5rem;
                 }
 
                 .auth-back-link {

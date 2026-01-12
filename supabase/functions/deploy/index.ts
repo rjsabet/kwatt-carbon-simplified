@@ -160,7 +160,7 @@ Deno.serve(async (req) => {
         }
 
         if (action === 'init_hosting') {
-            const { domain: rawDomain, plan, files } = body;
+            const { domain: rawDomain, plan, files, emailRecords } = body;
             if (!rawDomain) throw new Error("Domain is required");
 
             // Parse and normalize domain (strip protocol, www, trailing paths)
@@ -530,6 +530,81 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                 }));
                 hostedZoneId = zoneRes.HostedZone?.Id;
                 nameServers = zoneRes.DelegationSet?.NameServers || [];
+            }
+
+            // Add email records (MX, SPF, DKIM) if provided
+            if (emailRecords && hostedZoneId) {
+                const changes: any[] = [];
+
+                // Add MX records
+                if (emailRecords.mx && Array.isArray(emailRecords.mx)) {
+                    const validMx = emailRecords.mx.filter((mx: any) => mx.priority && mx.value);
+                    if (validMx.length > 0) {
+                        changes.push({
+                            Action: 'UPSERT',
+                            ResourceRecordSet: {
+                                Name: domain,
+                                Type: 'MX',
+                                TTL: 3600,
+                                ResourceRecords: validMx.map((mx: any) => ({
+                                    Value: `${mx.priority} ${mx.value.endsWith('.') ? mx.value : mx.value + '.'}`
+                                }))
+                            }
+                        });
+                        console.log(`Adding ${validMx.length} MX record(s) for ${domain}`);
+                    }
+                }
+
+                // Add SPF record (TXT)
+                if (emailRecords.spf && emailRecords.spf.trim()) {
+                    changes.push({
+                        Action: 'UPSERT',
+                        ResourceRecordSet: {
+                            Name: domain,
+                            Type: 'TXT',
+                            TTL: 3600,
+                            ResourceRecords: [{
+                                Value: `"${emailRecords.spf.trim()}"`
+                            }]
+                        }
+                    });
+                    console.log(`Adding SPF record for ${domain}`);
+                }
+
+                // Add DKIM records (CNAME)
+                if (emailRecords.dkim && Array.isArray(emailRecords.dkim)) {
+                    const validDkim = emailRecords.dkim.filter((dkim: any) => dkim.selector && dkim.value);
+                    for (const dkim of validDkim) {
+                        changes.push({
+                            Action: 'UPSERT',
+                            ResourceRecordSet: {
+                                Name: `${dkim.selector}._domainkey.${domain}`,
+                                Type: 'CNAME',
+                                TTL: 3600,
+                                ResourceRecords: [{
+                                    Value: dkim.value.endsWith('.') ? dkim.value : dkim.value + '.'
+                                }]
+                            }
+                        });
+                        console.log(`Adding DKIM record (${dkim.selector}) for ${domain}`);
+                    }
+                }
+
+                // Apply all email record changes
+                if (changes.length > 0) {
+                    try {
+                        await route53.send(new ChangeResourceRecordSetsCommand({
+                            HostedZoneId: hostedZoneId,
+                            ChangeBatch: {
+                                Changes: changes
+                            }
+                        }));
+                        console.log(`Successfully added ${changes.length} email record(s) to hosted zone`);
+                    } catch (emailRecordError) {
+                        console.error('Error adding email records:', emailRecordError);
+                        // Continue with deployment even if email records fail
+                    }
+                }
             }
 
             // D. Request ACM Certificate
