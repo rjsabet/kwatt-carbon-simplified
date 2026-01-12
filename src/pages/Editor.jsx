@@ -112,6 +112,77 @@ const getPreviewToolsCode = (enabled) => `
                 }
              };
 
+             // Vite/Bundler Error Overlay Detection via MutationObserver
+             let lastOverlayError = '';
+             const checkForErrorOverlay = () => {
+                 // Check for vite-error-overlay custom element
+                 const viteOverlay = document.querySelector('vite-error-overlay');
+                 if (viteOverlay) {
+                     const shadowRoot = viteOverlay.shadowRoot;
+                     if (shadowRoot) {
+                         const messageEl = shadowRoot.querySelector('.message-body') || shadowRoot.querySelector('.message');
+                         const errorText = messageEl ? messageEl.textContent : viteOverlay.textContent;
+                         if (errorText && errorText !== lastOverlayError && !shouldIgnoreError(errorText)) {
+                             lastOverlayError = errorText;
+                             safePostMessage({
+                                 type: 'PREVIEW_ERROR',
+                                 message: errorText.slice(0, 500),
+                                 source: 'vite-overlay'
+                             });
+                         }
+                     }
+                 }
+
+                 // Check for Sandpack error overlay (red background with error text)
+                 const sandpackError = document.querySelector('[class*="sp-error"]') ||
+                                       document.querySelector('[data-error]') ||
+                                       document.querySelector('.sp-error-message');
+                 if (sandpackError) {
+                     const errorText = sandpackError.textContent;
+                     if (errorText && errorText !== lastOverlayError && !shouldIgnoreError(errorText)) {
+                         lastOverlayError = errorText;
+                         safePostMessage({
+                             type: 'PREVIEW_ERROR',
+                             message: errorText.slice(0, 500),
+                             source: 'sandpack-overlay'
+                         });
+                     }
+                 }
+
+                 // Check for generic error divs (often have red styling)
+                 const errorDivs = document.querySelectorAll('[style*="background"][style*="red"], [class*="error-overlay"], [id*="error-overlay"]');
+                 errorDivs.forEach(div => {
+                     const errorText = div.textContent;
+                     if (errorText && errorText.length > 10 && errorText !== lastOverlayError && !shouldIgnoreError(errorText)) {
+                         lastOverlayError = errorText;
+                         safePostMessage({
+                             type: 'PREVIEW_ERROR',
+                             message: errorText.slice(0, 500),
+                             source: 'dom-overlay'
+                         });
+                     }
+                 });
+             };
+
+             // Run check immediately and set up observer
+             setTimeout(checkForErrorOverlay, 500);
+
+             const overlayObserver = new MutationObserver((mutations) => {
+                 for (const mutation of mutations) {
+                     if (mutation.addedNodes.length > 0) {
+                         setTimeout(checkForErrorOverlay, 100);
+                         break;
+                     }
+                 }
+             });
+             overlayObserver.observe(document.body || document.documentElement, {
+                 childList: true,
+                 subtree: true
+             });
+
+             // Also poll periodically as a backup (some overlays may not trigger mutations)
+             setInterval(checkForErrorOverlay, 3000);
+
              // Context Menu
              document.addEventListener('contextmenu', (e) => {
                 e.preventDefault();
@@ -310,6 +381,164 @@ const PROJECT_IDEAS = [
     "Create a blog platform with markdown support"
 ];
 
+const MAX_AUTO_LOOPS = 5; // Allow 5 consecutive auto-fixes before asking user
+
+// Bundler Error Listener - captures Sandpack build errors
+const BundlerErrorListener = ({
+    isStreaming,
+    autoLoopCount,
+    setAutoLoopCount,
+    triggerAutoFix,
+    setMessages,
+    autoFixStoppedRef,
+    autoLoopTimeoutRef
+}) => {
+    const { sandpack, listen } = useSandpack();
+    const lastBundlerErrorRef = useRef('');
+    const wasStreamingRef = useRef(false);
+    const shownPromptsRef = useRef(new Set());
+
+    // Log mount for debugging
+    useEffect(() => {
+        // console.log('[AutoFix] BundlerErrorListener mounted');
+
+        // Poll for errors as a backup mechanism
+        const pollInterval = setInterval(() => {
+            if (sandpack.error) {
+                // console.log('[AutoFix] Poll detected error:', sandpack.error);
+            }
+        }, 2000);
+
+        return () => {
+            // console.log('[AutoFix] BundlerErrorListener unmounted');
+            clearInterval(pollInterval);
+        };
+    }, [sandpack]);
+
+    // Listen to Sandpack messages for more comprehensive error detection
+    useEffect(() => {
+        const handleSandpackError = (errorMessage) => {
+            if (!errorMessage) return;
+            if (lastBundlerErrorRef.current === errorMessage) return;
+            if (autoFixStoppedRef.current || isStreaming) return;
+
+            // Show helpful message if at max loops
+            if (autoLoopCount >= MAX_AUTO_LOOPS) {
+                if (!shownPromptsRef.current.has(errorMessage)) {
+                    shownPromptsRef.current.add(errorMessage);
+                    setMessages(prev => [...prev, {
+                        role: 'assistant',
+                        content: `I've tried to fix this error several times but it's still occurring:\n\n**Error:** \`${errorMessage}\`\n\n**Would you like me to:**\n1. **Keep trying** - I'll make 5 more attempts to fix this\n2. **Rollback** - Use the "Rollback to here" button on a previous message to restore a working version, then try your request again with more details\n\nJust reply "keep trying" or use the rollback button above.`,
+                        isAutoFixPrompt: true,
+                        errorToFix: errorMessage
+                    }]);
+                }
+                return;
+            }
+
+            lastBundlerErrorRef.current = errorMessage;
+            console.log('[AutoFix] Triggering fix for:', errorMessage);
+
+            if (!autoLoopTimeoutRef.current) {
+                autoLoopTimeoutRef.current = setTimeout(() => {
+                    autoLoopTimeoutRef.current = null;
+                    if (autoFixStoppedRef.current) return;
+                    setAutoLoopCount(prev => prev + 1);
+                    triggerAutoFix(`Fix this build error: "${errorMessage}". Check for syntax errors like missing semicolons, brackets, or typos.`);
+                }, 2000);
+            }
+        };
+
+        // console.log('[AutoFix] Setting up Sandpack listener');
+        const unsubscribe = listen((msg) => {
+            // Catch compile/transform errors from the bundler
+            if (msg.type === 'action' && msg.action === 'show-error') {
+                handleSandpackError(msg.message || msg.title || 'Unknown build error');
+            }
+
+            // Catch console errors
+            if (msg.type === 'console' && msg.log?.some(l => l.method === 'error')) {
+                const errorLog = msg.log.find(l => l.method === 'error');
+                if (errorLog?.data?.[0]) {
+                    const errorText = String(errorLog.data[0]);
+                    // Skip React DevTools and other noise
+                    if (!errorText.includes('DevTools') && !errorText.includes('ResizeObserver')) {
+                        handleSandpackError(errorText.substring(0, 500));
+                    }
+                }
+            }
+
+            // Catch bundler state errors
+            if (msg.type === 'state' && msg.state?.bundlerState?.errorMessage) {
+                handleSandpackError(msg.state.bundlerState.errorMessage);
+            }
+
+            // Catch compile errors
+            if (msg.type === 'compile-error' || msg.type === 'transform-error') {
+                handleSandpackError(msg.message || msg.error || 'Compilation error');
+            }
+        });
+        return () => unsubscribe();
+    }, [listen, isStreaming, autoLoopCount, autoFixStoppedRef, setAutoLoopCount, triggerAutoFix, setMessages, autoLoopTimeoutRef]);
+
+    // Reset the last error when streaming completes so same error can re-trigger
+    useEffect(() => {
+        if (wasStreamingRef.current && !isStreaming) {
+            // Streaming just finished - reset so errors can be re-detected
+            lastBundlerErrorRef.current = '';
+            shownPromptsRef.current.clear();
+            console.log('[AutoFix] Streaming finished, reset error detection');
+        }
+        wasStreamingRef.current = isStreaming;
+    }, [isStreaming]);
+
+    useEffect(() => {
+        // Check for bundler errors - status can be 'idle' with error, or explicit error state
+        const hasError = sandpack.error && (sandpack.status === 'idle' || sandpack.status === 'error' || sandpack.status === 'running');
+
+        if (hasError) {
+            const errorMessage = sandpack.error.message || String(sandpack.error);
+
+            // Avoid duplicate errors within same cycle
+            if (lastBundlerErrorRef.current === errorMessage) return;
+            lastBundlerErrorRef.current = errorMessage;
+
+            // Don't auto-fix if stopped or streaming
+            if (autoFixStoppedRef.current || isStreaming) return;
+
+            // Don't trigger if already at max loops - show helpful message instead
+            if (autoLoopCount >= MAX_AUTO_LOOPS) {
+                // Only show the message once per error (use ref to avoid stale closure)
+                if (!shownPromptsRef.current.has(errorMessage)) {
+                    shownPromptsRef.current.add(errorMessage);
+                    setMessages(prev => [...prev, {
+                        role: 'assistant',
+                        content: `I've tried to fix this error several times but it's still occurring:\n\n**Error:** \`${errorMessage}\`\n\n**Would you like me to:**\n1. **Keep trying** - I'll make 5 more attempts to fix this\n2. **Rollback** - Use the "Rollback to here" button on a previous message to restore a working version, then try your request again with more details\n\nJust reply "keep trying" or use the rollback button above.`,
+                        isAutoFixPrompt: true,
+                        errorToFix: errorMessage
+                    }]);
+                }
+                return;
+            }
+
+            // Schedule auto-fix for bundler error
+            if (!autoLoopTimeoutRef.current) {
+                console.log('[AutoFix] Bundler error detected:', errorMessage);
+                autoLoopTimeoutRef.current = setTimeout(() => {
+                    autoLoopTimeoutRef.current = null;
+                    if (autoFixStoppedRef.current) return;
+
+                    setAutoLoopCount(prev => prev + 1);
+                    const errorMsg = `Fix this bundler/build error: "${errorMessage}". This is likely a syntax error (missing semicolon, bracket, etc.) or incorrect code.`;
+                    triggerAutoFix(errorMsg);
+                }, 2000); // 2s delay for error to stabilize
+            }
+        }
+    }, [sandpack.status, sandpack.error, isStreaming, autoLoopCount, autoFixStoppedRef, setAutoLoopCount, triggerAutoFix, setMessages, autoLoopTimeoutRef]);
+
+    return null;
+};
+
 export function Editor() {
     const { id } = useParams();
     const navigate = useNavigate();
@@ -391,7 +620,7 @@ export function Editor() {
 
     // [AGENT_CAPABILITIES] Auto-Loop State
     const [autoLoopCount, setAutoLoopCount] = useState(0);
-    const MAX_AUTO_LOOPS = 5; // Allow 5 consecutive auto-fixes before asking user
+
     const MAX_CONSOLE_LOGS = 20; // Buffer limit for console logs
     const MAX_LOG_LENGTH = 1000; // Truncate long log messages
     const autoLoopTimeoutRef = useRef(null);
@@ -1359,7 +1588,8 @@ export default function App() {
 
                 // Parse File Updates (Process only NEW content to avoid duplicate patches)
                 const newContentToCheck = buffer.slice(processedIndex);
-                const fileRegex = /\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)\[END\]/g;
+                // More robust regex that allows implicit closing via [END], next [FILE/UPDATE], or <progress>
+                const fileRegex = /\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)(?:\[END\]|(?=\[(?:FILE|UPDATE):)|(?=(?:^|\n)\s*<progress>))/g;
                 let match;
                 let lastMatchEnd = 0;
 
@@ -1371,6 +1601,15 @@ export default function App() {
                     updateFile(path.trim(), cleanContent, type);
 
                     lastMatchEnd = match.index + fullMatch.length;
+
+                    // If we matched via lookahead (implicit close), we shouldn't consume the lookahead characters.
+                    // But exec() with regex containing lookahead doesn't include them in the match length.
+                    // However, we need to be careful not to get stuck in an infinite loop if we match empty content?
+                    // The content is ([\s\S]*?) lazy match. It will match as little as possible.
+                    // NOTE: If we use lazy match, it might stop at the first character!
+                    // We need it to be greedy until the delimiter?
+                    // Actually, with (?:delimiter), the lazy match works because it tries to find the delimiter.
+                    // But if delimiter is lookahead, it works.
                 }
 
                 // Advance processed index so we don't re-process these blocks
@@ -1747,6 +1986,7 @@ export default function App() {
             // [AGENT_CAPABILITIES] Handle Preview Errors
             if (data && data.type === 'PREVIEW_ERROR') {
                 const errorMessage = data.message || '';
+                console.log('[AutoFix] PREVIEW_ERROR received:', { message: errorMessage.slice(0, 100), source: data.source });
 
                 // CRITICAL: Check if user has stopped auto-fix permanently
                 if (autoFixStoppedRef.current) {
@@ -4216,159 +4456,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                                     delete sandpackFiles['/index.js'];
                                     delete sandpackFiles['/src/index.js'];
 
-                                    // Bundler Error Listener - captures Sandpack build errors
-                                    const BundlerErrorListener = () => {
-                                        const { sandpack, listen } = useSandpack();
-                                        const lastBundlerErrorRef = useRef('');
-                                        const wasStreamingRef = useRef(false);
-                                        const shownPromptsRef = useRef(new Set());
 
-                                        // Log mount for debugging
-                                        useEffect(() => {
-                                            console.log('[AutoFix] BundlerErrorListener mounted, sandpack:', sandpack);
-
-                                            // Poll for errors as a backup mechanism
-                                            const pollInterval = setInterval(() => {
-                                                if (sandpack.error) {
-                                                    console.log('[AutoFix] Poll detected error:', sandpack.error);
-                                                }
-                                            }, 2000);
-
-                                            return () => {
-                                                console.log('[AutoFix] BundlerErrorListener unmounted');
-                                                clearInterval(pollInterval);
-                                            };
-                                        }, [sandpack]);
-
-                                        // Listen to Sandpack messages for more comprehensive error detection
-                                        useEffect(() => {
-                                            const handleSandpackError = (errorMessage) => {
-                                                if (!errorMessage) return;
-                                                if (lastBundlerErrorRef.current === errorMessage) return;
-                                                if (autoFixStoppedRef.current || isStreaming) return;
-
-                                                // Show helpful message if at max loops
-                                                if (autoLoopCount >= MAX_AUTO_LOOPS) {
-                                                    if (!shownPromptsRef.current.has(errorMessage)) {
-                                                        shownPromptsRef.current.add(errorMessage);
-                                                        setMessages(prev => [...prev, {
-                                                            role: 'assistant',
-                                                            content: `I've tried to fix this error several times but it's still occurring:\n\n**Error:** \`${errorMessage}\`\n\n**Would you like me to:**\n1. **Keep trying** - I'll make 5 more attempts to fix this\n2. **Rollback** - Use the "Rollback to here" button on a previous message to restore a working version, then try your request again with more details\n\nJust reply "keep trying" or use the rollback button above.`,
-                                                            isAutoFixPrompt: true,
-                                                            errorToFix: errorMessage
-                                                        }]);
-                                                    }
-                                                    return;
-                                                }
-
-                                                lastBundlerErrorRef.current = errorMessage;
-                                                console.log('[AutoFix] Triggering fix for:', errorMessage);
-
-                                                if (!autoLoopTimeoutRef.current) {
-                                                    autoLoopTimeoutRef.current = setTimeout(() => {
-                                                        autoLoopTimeoutRef.current = null;
-                                                        if (autoFixStoppedRef.current) return;
-                                                        setAutoLoopCount(prev => prev + 1);
-                                                        triggerAutoFix(`Fix this build error: "${errorMessage}". Check for syntax errors like missing semicolons, brackets, or typos.`);
-                                                    }, 2000);
-                                                }
-                                            };
-
-                                            console.log('[AutoFix] Setting up Sandpack listener');
-                                            const unsubscribe = listen((msg) => {
-                                                // Log ALL messages for debugging (temporarily)
-                                                console.log('[AutoFix] Sandpack msg:', msg.type, msg);
-
-                                                // Catch compile/transform errors from the bundler
-                                                if (msg.type === 'action' && msg.action === 'show-error') {
-                                                    handleSandpackError(msg.message || msg.title || 'Unknown build error');
-                                                }
-
-                                                // Catch console errors
-                                                if (msg.type === 'console' && msg.log?.some(l => l.method === 'error')) {
-                                                    const errorLog = msg.log.find(l => l.method === 'error');
-                                                    if (errorLog?.data?.[0]) {
-                                                        const errorText = String(errorLog.data[0]);
-                                                        // Skip React DevTools and other noise
-                                                        if (!errorText.includes('DevTools') && !errorText.includes('ResizeObserver')) {
-                                                            handleSandpackError(errorText.substring(0, 500));
-                                                        }
-                                                    }
-                                                }
-
-                                                // Catch bundler state errors
-                                                if (msg.type === 'state' && msg.state?.bundlerState?.errorMessage) {
-                                                    handleSandpackError(msg.state.bundlerState.errorMessage);
-                                                }
-
-                                                // Catch compile errors
-                                                if (msg.type === 'compile-error' || msg.type === 'transform-error') {
-                                                    handleSandpackError(msg.message || msg.error || 'Compilation error');
-                                                }
-                                            });
-                                            return () => unsubscribe();
-                                        }, [listen, isStreaming, autoLoopCount]);
-
-                                        // Reset the last error when streaming completes so same error can re-trigger
-                                        useEffect(() => {
-                                            if (wasStreamingRef.current && !isStreaming) {
-                                                // Streaming just finished - reset so errors can be re-detected
-                                                lastBundlerErrorRef.current = '';
-                                                shownPromptsRef.current.clear();
-                                                console.log('[AutoFix] Streaming finished, reset error detection');
-                                            }
-                                            wasStreamingRef.current = isStreaming;
-                                        }, [isStreaming]);
-
-                                        useEffect(() => {
-                                            // Log sandpack state for debugging - log status changes
-                                            console.log('[AutoFix] Sandpack state:', sandpack.status, 'error:', sandpack.error ? 'YES' : 'no');
-
-                                            // Check for bundler errors - status can be 'idle' with error, or explicit error state
-                                            const hasError = sandpack.error && (sandpack.status === 'idle' || sandpack.status === 'error' || sandpack.status === 'running');
-
-                                            if (hasError) {
-                                                const errorMessage = sandpack.error.message || String(sandpack.error);
-
-                                                // Avoid duplicate errors within same cycle
-                                                if (lastBundlerErrorRef.current === errorMessage) return;
-                                                lastBundlerErrorRef.current = errorMessage;
-
-                                                // Don't auto-fix if stopped or streaming
-                                                if (autoFixStoppedRef.current || isStreaming) return;
-
-                                                // Don't trigger if already at max loops - show helpful message instead
-                                                if (autoLoopCount >= MAX_AUTO_LOOPS) {
-                                                    // Only show the message once per error (use ref to avoid stale closure)
-                                                    if (!shownPromptsRef.current.has(errorMessage)) {
-                                                        shownPromptsRef.current.add(errorMessage);
-                                                        setMessages(prev => [...prev, {
-                                                            role: 'assistant',
-                                                            content: `I've tried to fix this error several times but it's still occurring:\n\n**Error:** \`${errorMessage}\`\n\n**Would you like me to:**\n1. **Keep trying** - I'll make 5 more attempts to fix this\n2. **Rollback** - Use the "Rollback to here" button on a previous message to restore a working version, then try your request again with more details\n\nJust reply "keep trying" or use the rollback button above.`,
-                                                            isAutoFixPrompt: true,
-                                                            errorToFix: errorMessage
-                                                        }]);
-                                                    }
-                                                    return;
-                                                }
-
-                                                // Schedule auto-fix for bundler error
-                                                if (!autoLoopTimeoutRef.current) {
-                                                    console.log('[AutoFix] Bundler error detected:', errorMessage);
-                                                    autoLoopTimeoutRef.current = setTimeout(() => {
-                                                        autoLoopTimeoutRef.current = null;
-                                                        if (autoFixStoppedRef.current) return;
-
-                                                        setAutoLoopCount(prev => prev + 1);
-                                                        const errorMsg = `Fix this bundler/build error: "${errorMessage}". This is likely a syntax error (missing semicolon, bracket, etc.) or incorrect code.`;
-                                                        triggerAutoFix(errorMsg);
-                                                    }, 2000); // 2s delay for error to stabilize
-                                                }
-                                            }
-                                        }, [sandpack.status, sandpack.error, isStreaming, autoLoopCount]);
-
-                                        return null;
-                                    };
 
                                     // Force remount when previewKey changes to ensure fresh state
                                     // We use the `key` prop on SandpackProvider.
@@ -4390,7 +4478,15 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                                                     externalResources: [], // Prevent external resource loading
                                                 }}
                                             >
-                                                <BundlerErrorListener />
+                                                <BundlerErrorListener
+                                                    isStreaming={isStreaming}
+                                                    autoLoopCount={autoLoopCount}
+                                                    setAutoLoopCount={setAutoLoopCount}
+                                                    triggerAutoFix={triggerAutoFix}
+                                                    setMessages={setMessages}
+                                                    autoFixStoppedRef={autoFixStoppedRef}
+                                                    autoLoopTimeoutRef={autoLoopTimeoutRef}
+                                                />
                                                 <SandpackLayout style={{
                                                     flex: previewMode === 'desktop' ? 1 : 'none',
                                                     minHeight: previewMode === 'desktop' ? 0 : 'auto',
