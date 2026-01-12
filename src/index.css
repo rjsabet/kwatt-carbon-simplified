@@ -335,6 +335,46 @@ pre[class*="language-"] {
   }
 }
 
+/* Package Documentation Lookup Shimmer */
+.package-lookup-shimmer {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  background: linear-gradient(
+    90deg,
+    rgba(119, 123, 214, 0.08) 0%,
+    rgba(119, 123, 214, 0.15) 50%,
+    rgba(119, 123, 214, 0.08) 100%
+  );
+  background-size: 200% 100%;
+  animation: package-shimmer 1.5s ease-in-out infinite;
+  border: 1px solid rgba(119, 123, 214, 0.2);
+  border-radius: 8px;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  margin: 0.5rem 0;
+}
+
+.package-lookup-shimmer strong {
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.package-lookup-shimmer .loader-icon {
+  color: var(--accent-primary);
+  animation: spin 1s linear infinite;
+}
+
+@keyframes package-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
 /* Mobile/Tablet Responsive Styles */
 @media (max-width: 1024px) {
   /* Touch-friendly buttons */

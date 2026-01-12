@@ -356,9 +356,10 @@ export function Editor() {
     const { recordUsage } = useTokenUsage();
 
     // Subscription check for feature gating
-    const { subscription, canUseTokens, usage, limits } = useSubscription();
+    const { subscription, canUseTokens, usage, limits, loading: subscriptionLoading } = useSubscription();
     const canViewCodeBlocks = subscription?.plan !== 'preview';
-    const isAtTokenLimit = !canUseTokens();
+    // Only show token limit warning after subscription data has loaded
+    const isAtTokenLimit = !subscriptionLoading && !canUseTokens();
 
     // Image support
     const [attachedImage, setAttachedImage] = useState(null);
@@ -399,6 +400,11 @@ export function Editor() {
     const lastErrorRef = useRef(''); // Track last error to prevent duplicates
     const [consoleLogs, setConsoleLogs] = useState([]); // Buffer for console errors to send to AI
     const patchFailureCountRef = useRef({}); // Track consecutive patch failures per file path
+
+    // Package Documentation Lookup State (API First Strategy)
+    const [packageLookupState, setPackageLookupState] = useState(null);
+    // Shape: { packageName: string, reason: string, startTime: number }
+    const packageDocsCache = useRef(new Map()); // Session cache for package docs
 
     // Feedback State
     const [feedbackStatus, setFeedbackStatus] = useState({}); // { [msgIndex]: 'up' | 'down' }
@@ -555,6 +561,70 @@ export function Editor() {
             rawPlan: planText,
             fileCount: files.length
         };
+    };
+
+    // =============================================================================
+    // API FIRST STRATEGY: Package Documentation Lookup
+    // =============================================================================
+    const fetchPackageDocs = async (packageName) => {
+        // Check session cache first
+        if (packageDocsCache.current.has(packageName)) {
+            console.log(`[PackageDocs] Cache hit for ${packageName}`);
+            return packageDocsCache.current.get(packageName);
+        }
+
+        console.log(`[PackageDocs] Fetching docs for ${packageName}`);
+
+        try {
+            const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/package-docs`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${session.access_token}`
+                },
+                body: JSON.stringify({ packageName })
+            });
+
+            if (!response.ok) {
+                console.error(`[PackageDocs] Failed to fetch: ${response.status}`);
+                return { packageName, error: `Failed to fetch (${response.status})` };
+            }
+
+            const docs = await response.json();
+
+            // Cache the result
+            packageDocsCache.current.set(packageName, docs);
+            console.log(`[PackageDocs] Cached docs for ${packageName} (${docs.readme?.length || 0} chars)`);
+
+            return docs;
+        } catch (error) {
+            console.error(`[PackageDocs] Error fetching ${packageName}:`, error);
+            return { packageName, error: error.message };
+        }
+    };
+
+    // Handle tool result injection and continuation
+    const handlePackageDocsResult = async (docs, originalBuffer, textToSend, options = {}) => {
+        const toolResultMarker = `[TOOL_RESULT:lookup_package_docs:${JSON.stringify({
+            packageName: docs.packageName,
+            version: docs.version,
+            description: docs.description,
+            readme: docs.readme?.substring(0, 3000) || '', // Truncate for context
+            peerDependencies: docs.peerDependencies || {},
+            error: docs.error
+        })}]`;
+
+        // Create a continuation message with the docs injected
+        const continuationMessage = `Here is the documentation for ${docs.packageName}:\n\n${toolResultMarker}\n\nPlease continue implementing the requested feature using this package documentation.`;
+
+        // Send continuation request with docs context
+        // Use hidden: true so it doesn't clutter the chat
+        await handleSend(continuationMessage, {
+            ...options,
+            hidden: true,
+            forceGenerate: true,
+            isToolContinuation: true
+        });
     };
 
     // Compute allowed preview modes based on device type
@@ -967,6 +1037,30 @@ export default function App() {
         }
         setSecurityWarning(null);
 
+        // Check if user wants to continue auto-fix attempts
+        const keepTryingPhrases = ['keep trying', 'try again', 'continue fixing', 'keep going', 'yes', 'continue'];
+        const isKeepTrying = keepTryingPhrases.some(phrase =>
+            textToSend.toLowerCase().trim() === phrase ||
+            textToSend.toLowerCase().includes(phrase)
+        );
+
+        if (isKeepTrying) {
+            // Find the last auto-fix prompt to get the error
+            const lastAutoFixPrompt = [...messages].reverse().find(m => m.isAutoFixPrompt);
+            if (lastAutoFixPrompt && lastAutoFixPrompt.errorToFix) {
+                // Reset counter and trigger auto-fix with the stored error
+                setAutoLoopCount(0);
+                lastErrorRef.current = '';
+                autoFixStoppedRef.current = false;
+                if (autoLoopTimeoutRef.current) clearTimeout(autoLoopTimeoutRef.current);
+
+                setInput('');
+                const errorMsg = `Continue fixing this error: "${lastAutoFixPrompt.errorToFix}". Try a different approach this time.`;
+                triggerAutoFix(errorMsg);
+                return;
+            }
+        }
+
         // Reset Auto-Loop on manual user interaction
         setAutoLoopCount(0);
         lastErrorRef.current = ''; // Clear last error so new errors can trigger
@@ -1249,8 +1343,12 @@ export default function App() {
 
                     let newContent = lastMsg.content + chunk;
 
-                    // Remove complete tool use blocks from display
-                    newContent = newContent.replace(/\[TOOL_USE:[^\]]+\]/g, '');
+                    // Remove complete tool use blocks from display (API First Strategy)
+                    // Use lazy matching with .*? to handle JSON content with nested brackets
+                    newContent = newContent.replace(/\[TOOL_USE:lookup_package_docs:\{.*?\}\]/g, '');
+                    newContent = newContent.replace(/\[TOOL_RESULT:lookup_package_docs:\{[\s\S]*?\}\]/g, '');
+                    // Fallback for other tool markers (simple pattern)
+                    newContent = newContent.replace(/\[TOOL_USE:[a-zA-Z0-9_]+:[^\]]*\]/g, '');
                     // Remove [Final non-technical summary] tag
                     newContent = newContent.replace(/\[Final non-technical summary\]/g, '');
 
@@ -1278,10 +1376,11 @@ export default function App() {
                 // Advance processed index so we don't re-process these blocks
                 processedIndex += lastMatchEnd;
 
-                // --- TOOL USE PARSING ---
+                // --- TOOL USE PARSING (API First Strategy) ---
                 const newToolCheck = buffer.slice(processedToolIndex);
-                // Regex for [TOOL_USE:name:{json}]
-                const toolRegex = /\[TOOL_USE:([a-zA-Z0-9_]+):(.*?)\]/g;
+                // Regex for [TOOL_USE:name:{json}] - captures tool name and JSON input
+                // Note: This expects simple JSON objects without nested braces in string values
+                const toolRegex = /\[TOOL_USE:([a-zA-Z0-9_]+):(\{[^}]*\})\]/g;
                 let toolMatch;
                 let lastToolMatchEnd = 0;
 
@@ -1290,6 +1389,30 @@ export default function App() {
 
                     try {
                         const input = JSON.parse(inputStr);
+
+                        // Handle package documentation lookup tool
+                        if (toolName === 'lookup_package_docs' && input.packageName) {
+                            console.log(`[ToolUse] Package docs requested for: ${input.packageName}`);
+
+                            // Set state to show shimmer UI
+                            setPackageLookupState({
+                                packageName: input.packageName,
+                                reason: input.reason || '',
+                                startTime: Date.now()
+                            });
+
+                            // Fetch docs asynchronously (don't block the stream)
+                            fetchPackageDocs(input.packageName).then(docs => {
+                                console.log(`[ToolUse] Docs received for ${input.packageName}`);
+                                setPackageLookupState(null); // Hide shimmer
+
+                                // Inject tool result and continue generation
+                                handlePackageDocsResult(docs, buffer, textToSend, options);
+                            }).catch(err => {
+                                console.error(`[ToolUse] Error fetching docs:`, err);
+                                setPackageLookupState(null);
+                            });
+                        }
 
                     } catch (e) {
                         console.error('Tool execution failed:', e);
@@ -1690,8 +1813,10 @@ export default function App() {
                         return prev + 1;
                     } else {
                         setMessages(prev => [...prev, {
-                            role: 'system',
-                            content: `Auto-fix limit reached. Please fix manually: ${errorMessage}`
+                            role: 'assistant',
+                            content: `I've tried to fix this error several times but it's still occurring:\n\n**Error:** \`${errorMessage}\`\n\n**Would you like me to:**\n1. **Keep trying** - I'll make 5 more attempts to fix this\n2. **Rollback** - Use the "Rollback to here" button on a previous message to restore a working version, then try your request again with more details\n\nJust reply "keep trying" or use the rollback button above.`,
+                            isAutoFixPrompt: true,
+                            errorToFix: errorMessage
                         }]);
                         return prev;
                     }
@@ -2998,6 +3123,19 @@ export default function App() {
                             </div>
                         )
                     })}
+
+                    {/* Package Documentation Lookup Shimmer (API First Strategy) */}
+                    {packageLookupState && (
+                        <div className="package-lookup-shimmer" style={{
+                            alignSelf: 'flex-start',
+                            maxWidth: '85%'
+                        }}>
+                            <Loader size={14} className="loader-icon" />
+                            <span>Looking up <strong>{packageLookupState.packageName}</strong> documentation</span>
+                            <span className="thinking-ellipsis"></span>
+                        </div>
+                    )}
+
                     <div ref={messagesEndRef} />
                 </div>
 
@@ -3976,7 +4114,9 @@ export default function App() {
                                     mappedFiles['/src/preview-tools.js'] = getPreviewToolsCode(showTargetOutlines);
 
                                     // 2. Scaffolding Defaults
-                                    const hasApp = mappedFiles['/src/App.jsx'] || mappedFiles['/src/App.js'] || mappedFiles['/src/App.tsx'];
+                                    // Check for App component in various locations
+                                    const appPaths = ['/src/App.jsx', '/src/App.js', '/src/App.tsx', '/App.jsx', '/App.js', '/App.tsx'];
+                                    const hasApp = appPaths.some(p => mappedFiles[p]) || Object.keys(mappedFiles).some(k => k.toLowerCase().includes('app.jsx') || k.toLowerCase().includes('app.js'));
                                     if (!hasApp) {
                                         mappedFiles['/src/App.jsx'] = `import React from 'react';\nexport default function App() {\n  return (\n    <div style={{ \n      height: '100vh', \n      width: '100vw', \n      display: 'flex', \n      alignItems: 'center', \n      justifyContent: 'center', \n      backgroundColor: '#2D2D2D', \n      color: '#888', \n      fontFamily: 'sans-serif' \n    }}>\n      <h1>Waiting for user...</h1>\n    </div>\n  );\n}`;
                                     }
@@ -4027,7 +4167,20 @@ export default function App() {
                                     }
 
                                     // 5. Setup Entry Points for Vite
-                                    const hasCss = !!mappedFiles['/src/index.css'];
+                                    // Ensure App.jsx is at /src/App.jsx for proper import
+                                    if (mappedFiles['/App.jsx'] && !mappedFiles['/src/App.jsx']) {
+                                        mappedFiles['/src/App.jsx'] = mappedFiles['/App.jsx'];
+                                    }
+                                    if (mappedFiles['/App.js'] && !mappedFiles['/src/App.js']) {
+                                        mappedFiles['/src/App.jsx'] = mappedFiles['/App.js'];
+                                    }
+
+                                    const hasCss = !!mappedFiles['/src/index.css'] || !!mappedFiles['/index.css'];
+                                    // Also ensure CSS is at correct path
+                                    if (mappedFiles['/index.css'] && !mappedFiles['/src/index.css']) {
+                                        mappedFiles['/src/index.css'] = mappedFiles['/index.css'];
+                                    }
+
                                     const mainFile = `import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App.jsx'
@@ -4065,33 +4218,151 @@ ReactDOM.createRoot(document.getElementById('root')).render(
 
                                     // Bundler Error Listener - captures Sandpack build errors
                                     const BundlerErrorListener = () => {
-                                        const { sandpack } = useSandpack();
+                                        const { sandpack, listen } = useSandpack();
                                         const lastBundlerErrorRef = useRef('');
+                                        const wasStreamingRef = useRef(false);
+                                        const shownPromptsRef = useRef(new Set());
+
+                                        // Log mount for debugging
+                                        useEffect(() => {
+                                            console.log('[AutoFix] BundlerErrorListener mounted, sandpack:', sandpack);
+
+                                            // Poll for errors as a backup mechanism
+                                            const pollInterval = setInterval(() => {
+                                                if (sandpack.error) {
+                                                    console.log('[AutoFix] Poll detected error:', sandpack.error);
+                                                }
+                                            }, 2000);
+
+                                            return () => {
+                                                console.log('[AutoFix] BundlerErrorListener unmounted');
+                                                clearInterval(pollInterval);
+                                            };
+                                        }, [sandpack]);
+
+                                        // Listen to Sandpack messages for more comprehensive error detection
+                                        useEffect(() => {
+                                            const handleSandpackError = (errorMessage) => {
+                                                if (!errorMessage) return;
+                                                if (lastBundlerErrorRef.current === errorMessage) return;
+                                                if (autoFixStoppedRef.current || isStreaming) return;
+
+                                                // Show helpful message if at max loops
+                                                if (autoLoopCount >= MAX_AUTO_LOOPS) {
+                                                    if (!shownPromptsRef.current.has(errorMessage)) {
+                                                        shownPromptsRef.current.add(errorMessage);
+                                                        setMessages(prev => [...prev, {
+                                                            role: 'assistant',
+                                                            content: `I've tried to fix this error several times but it's still occurring:\n\n**Error:** \`${errorMessage}\`\n\n**Would you like me to:**\n1. **Keep trying** - I'll make 5 more attempts to fix this\n2. **Rollback** - Use the "Rollback to here" button on a previous message to restore a working version, then try your request again with more details\n\nJust reply "keep trying" or use the rollback button above.`,
+                                                            isAutoFixPrompt: true,
+                                                            errorToFix: errorMessage
+                                                        }]);
+                                                    }
+                                                    return;
+                                                }
+
+                                                lastBundlerErrorRef.current = errorMessage;
+                                                console.log('[AutoFix] Triggering fix for:', errorMessage);
+
+                                                if (!autoLoopTimeoutRef.current) {
+                                                    autoLoopTimeoutRef.current = setTimeout(() => {
+                                                        autoLoopTimeoutRef.current = null;
+                                                        if (autoFixStoppedRef.current) return;
+                                                        setAutoLoopCount(prev => prev + 1);
+                                                        triggerAutoFix(`Fix this build error: "${errorMessage}". Check for syntax errors like missing semicolons, brackets, or typos.`);
+                                                    }, 2000);
+                                                }
+                                            };
+
+                                            console.log('[AutoFix] Setting up Sandpack listener');
+                                            const unsubscribe = listen((msg) => {
+                                                // Log ALL messages for debugging (temporarily)
+                                                console.log('[AutoFix] Sandpack msg:', msg.type, msg);
+
+                                                // Catch compile/transform errors from the bundler
+                                                if (msg.type === 'action' && msg.action === 'show-error') {
+                                                    handleSandpackError(msg.message || msg.title || 'Unknown build error');
+                                                }
+
+                                                // Catch console errors
+                                                if (msg.type === 'console' && msg.log?.some(l => l.method === 'error')) {
+                                                    const errorLog = msg.log.find(l => l.method === 'error');
+                                                    if (errorLog?.data?.[0]) {
+                                                        const errorText = String(errorLog.data[0]);
+                                                        // Skip React DevTools and other noise
+                                                        if (!errorText.includes('DevTools') && !errorText.includes('ResizeObserver')) {
+                                                            handleSandpackError(errorText.substring(0, 500));
+                                                        }
+                                                    }
+                                                }
+
+                                                // Catch bundler state errors
+                                                if (msg.type === 'state' && msg.state?.bundlerState?.errorMessage) {
+                                                    handleSandpackError(msg.state.bundlerState.errorMessage);
+                                                }
+
+                                                // Catch compile errors
+                                                if (msg.type === 'compile-error' || msg.type === 'transform-error') {
+                                                    handleSandpackError(msg.message || msg.error || 'Compilation error');
+                                                }
+                                            });
+                                            return () => unsubscribe();
+                                        }, [listen, isStreaming, autoLoopCount]);
+
+                                        // Reset the last error when streaming completes so same error can re-trigger
+                                        useEffect(() => {
+                                            if (wasStreamingRef.current && !isStreaming) {
+                                                // Streaming just finished - reset so errors can be re-detected
+                                                lastBundlerErrorRef.current = '';
+                                                shownPromptsRef.current.clear();
+                                                console.log('[AutoFix] Streaming finished, reset error detection');
+                                            }
+                                            wasStreamingRef.current = isStreaming;
+                                        }, [isStreaming]);
 
                                         useEffect(() => {
-                                            if (sandpack.status === 'idle' && sandpack.error) {
+                                            // Log sandpack state for debugging - log status changes
+                                            console.log('[AutoFix] Sandpack state:', sandpack.status, 'error:', sandpack.error ? 'YES' : 'no');
+
+                                            // Check for bundler errors - status can be 'idle' with error, or explicit error state
+                                            const hasError = sandpack.error && (sandpack.status === 'idle' || sandpack.status === 'error' || sandpack.status === 'running');
+
+                                            if (hasError) {
                                                 const errorMessage = sandpack.error.message || String(sandpack.error);
 
-                                                // Avoid duplicate errors
+                                                // Avoid duplicate errors within same cycle
                                                 if (lastBundlerErrorRef.current === errorMessage) return;
                                                 lastBundlerErrorRef.current = errorMessage;
 
                                                 // Don't auto-fix if stopped or streaming
                                                 if (autoFixStoppedRef.current || isStreaming) return;
 
-                                                // Don't trigger if already at max loops
-                                                if (autoLoopCount >= MAX_AUTO_LOOPS) return;
+                                                // Don't trigger if already at max loops - show helpful message instead
+                                                if (autoLoopCount >= MAX_AUTO_LOOPS) {
+                                                    // Only show the message once per error (use ref to avoid stale closure)
+                                                    if (!shownPromptsRef.current.has(errorMessage)) {
+                                                        shownPromptsRef.current.add(errorMessage);
+                                                        setMessages(prev => [...prev, {
+                                                            role: 'assistant',
+                                                            content: `I've tried to fix this error several times but it's still occurring:\n\n**Error:** \`${errorMessage}\`\n\n**Would you like me to:**\n1. **Keep trying** - I'll make 5 more attempts to fix this\n2. **Rollback** - Use the "Rollback to here" button on a previous message to restore a working version, then try your request again with more details\n\nJust reply "keep trying" or use the rollback button above.`,
+                                                            isAutoFixPrompt: true,
+                                                            errorToFix: errorMessage
+                                                        }]);
+                                                    }
+                                                    return;
+                                                }
 
                                                 // Schedule auto-fix for bundler error
                                                 if (!autoLoopTimeoutRef.current) {
+                                                    console.log('[AutoFix] Bundler error detected:', errorMessage);
                                                     autoLoopTimeoutRef.current = setTimeout(() => {
                                                         autoLoopTimeoutRef.current = null;
                                                         if (autoFixStoppedRef.current) return;
 
                                                         setAutoLoopCount(prev => prev + 1);
-                                                        const errorMsg = `Fix this bundler/build error: "${errorMessage}". This is likely a missing dependency or incorrect syntax.`;
+                                                        const errorMsg = `Fix this bundler/build error: "${errorMessage}". This is likely a syntax error (missing semicolon, bracket, etc.) or incorrect code.`;
                                                         triggerAutoFix(errorMsg);
-                                                    }, 3000);
+                                                    }, 2000); // 2s delay for error to stabilize
                                                 }
                                             }
                                         }, [sandpack.status, sandpack.error, isStreaming, autoLoopCount]);
@@ -4115,7 +4386,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                                                 options={{
                                                     visibleFiles: ['/src/App.jsx', '/src/index.css', '/src/components/Header.jsx'],
                                                     activeFile: '/src/App.jsx',
-                                                    logLevel: 'error', // Reduce console noise
+                                                    logLevel: 'info', // Allow more logs for error detection
                                                     externalResources: [], // Prevent external resource loading
                                                 }}
                                             >
@@ -4527,6 +4798,19 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                                 </div>
                             );
                         })}
+
+                        {/* Package Documentation Lookup Shimmer (API First Strategy) - Mobile */}
+                        {packageLookupState && (
+                            <div className="package-lookup-shimmer" style={{
+                                alignSelf: 'flex-start',
+                                maxWidth: '85%'
+                            }}>
+                                <Loader size={14} className="loader-icon" />
+                                <span>Looking up <strong>{packageLookupState.packageName}</strong> documentation</span>
+                                <span className="thinking-ellipsis"></span>
+                            </div>
+                        )}
+
                         <div ref={messagesEndRef} />
                     </div>
 
