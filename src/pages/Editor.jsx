@@ -144,17 +144,28 @@ export function Editor() {
     const lastReadIndexRef = useRef(0);
 
     // Timer for thinking duration - only runs during thinking phase
+    // Use ref to track if we should freeze the duration
+    const frozenThinkingDurationRef = useRef(null);
+
     useEffect(() => {
         let interval;
         if (isThinkingPhase && streamingStartTime) {
+            // Reset frozen duration when thinking starts
+            frozenThinkingDurationRef.current = null;
             interval = setInterval(() => {
                 setThinkingDuration(Math.floor((Date.now() - streamingStartTime) / 1000));
             }, 1000);
+        } else if (!isThinkingPhase && frozenThinkingDurationRef.current === null && thinkingDuration > 0) {
+            // Thinking just ended - freeze the current duration
+            frozenThinkingDurationRef.current = thinkingDuration;
         }
         return () => {
             if (interval) clearInterval(interval);
         };
-    }, [isThinkingPhase, streamingStartTime]);
+    }, [isThinkingPhase, streamingStartTime, thinkingDuration]);
+
+    // Use frozen duration once thinking ends, otherwise use live duration
+    const displayThinkingDuration = frozenThinkingDurationRef.current ?? thinkingDuration;
 
     // =============================================================================
     // TWO-PHASE GENERATION: Smart Detection - Plan vs Direct Implementation
@@ -1874,7 +1885,7 @@ export function Editor() {
 
         // 2. Parse content into ordered segments (text, file blocks, progress blocks, and plan blocks in sequence)
         // Combined regex to match file blocks, progress blocks, and plan blocks
-        const combinedRegex = /(\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)(?:\[END\]|(?=\[(?:FILE|UPDATE):)|$))|(<progress>([\s\S]*?)(?:<\/progress>|$))|(\[PLAN\]([\s\S]*?)(?:\[\/PLAN\]|$))/g;
+        const combinedRegex = /(\[(FILE|UPDATE):\s*(.*?)\]([\s\S]*?)(?:\[END\]|(?=\[(?:FILE|UPDATE):|<progress>)|$))|(<progress>([\s\S]*?)(?:<\/progress>|$))|(\[PLAN\]([\s\S]*?)(?:\[\/PLAN\]|$))/g;
         const segments = [];
         let lastIndex = 0;
         let match;
@@ -2000,12 +2011,12 @@ export function Editor() {
                                         <span className="shimmer-text" style={{ fontWeight: 500 }}>Thinking</span>
                                         <span className="thinking-ellipsis" style={{ color: 'var(--accent-primary)', minWidth: '1.5em' }}></span>
                                         <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>
-                                            {thinkingDuration}s
+                                            {displayThinkingDuration}s
                                         </span>
                                     </>
                                 ) : (
                                     <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                                        Thought for {thinkingDuration}s
+                                        Thought for {displayThinkingDuration}s
                                     </span>
                                 )}
                             </summary>

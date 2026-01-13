@@ -13,6 +13,7 @@
     "@codesandbox/sandpack-react": "^2.20.0",
     "@marsidev/react-turnstile": "^1.4.1",
     "@supabase/supabase-js": "^2.89.0",
+    "esbuild-wasm": "^0.27.2",
     "jszip": "^3.10.1",
     "lucide-react": "^0.562.0",
     "prismjs": "^1.30.0",
