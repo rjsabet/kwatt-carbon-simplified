@@ -17,527 +17,19 @@ import { FloatingChatButton } from '../components/FloatingChatButton';
 import { ChatOverlay } from '../components/ChatOverlay';
 import { SupabaseConnectionButton } from '../components/SupabaseConnectionButton';
 import { DatabaseConnectionModal } from '../components/DatabaseConnectionModal';
+import { BundlerErrorListener } from '../components/BundlerErrorListener';
+import { getPreviewToolsCode } from '../utils/preview-tools';
+import { shouldUsePlanning, parsePlanContent } from '../lib/planning-utils';
+import { PROJECT_IDEAS } from '../lib/editor-utils';
 
-// INJECTED SCRIPT FOR PREVIEW INTERACTIVITY
-const getPreviewToolsCode = (enabled) => `
-    (function() {
-        // Prevent duplicate injection
-        if (window.__PREVIEW_TOOLS_INJECTED) {
-             // If injection happened, checking if we need to update highlights is tricky.
-             // But our logic separates core and highlights. 
-             // Ideally we run the highlight part every time.
-        } else {
-             window.__PREVIEW_TOOLS_INJECTED = true;
-        }
+// INJECTED SCRIPT FOR PREVIEW INTERACTIVITY - Moved to ../utils/preview-tools.js
 
-        // Helper to safely serialize
-        function safeStringify(value) {
-            try {
-                if (value === null) return 'null';
-                if (value === undefined) return 'undefined';
-                if (typeof value === 'string') return value;
-                if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-                if (value instanceof Error) return value.message || value.toString();
-                if (typeof value === 'object') {
-                    try {
-                        return JSON.stringify(value, (key, val) => {
-                            if (typeof val === 'function') return '[Function]';
-                            if (val instanceof Error) return val.message;
-                            if (val instanceof HTMLElement) return val.tagName;
-                            return val;
-                        }, 2);
-                    } catch (e) {
-                         return String(value);
-                    }
-                }
-                return String(value);
-            } catch (e) {
-                return '[Unserializable]';
-            }
-        }
-
-        // Helper to safely post message
-        function safePostMessage(data) {
-            try {
-                const cleanData = JSON.parse(JSON.stringify(data));
-                window.parent.postMessage(cleanData, '*');
-            } catch (e) {
-                window.parent.postMessage({
-                    type: data.type || 'UNKNOWN',
-                    message: safeStringify(data.message || data)
-                }, '*');
-            }
-        }
-
-        // Error Capture Setup (Run once usually, but re-adding listeners is generally safe if they are identical refs, but anonymous functions are not)
-        // We should guard these.
-        if (!window.__PREVIEW_LISTENERS_ADDED) {
-             window.__PREVIEW_LISTENERS_ADDED = true;
-             
-             // Ignored Errors (including Vite/nodebox errors)
-             const ignoredErrors = [
-                'ResizeObserver loop', 'Script error', 'Loading chunk', 'dynamically imported module',
-                'Failed to fetch', 'Permission policy', 'Fullscreen', 'allow-presentation',
-                'allowfullscreen', 'sandpack.codesandbox.io', 'ChunkLoadError', 'Network Error',
-                'CORS', 'blocked by CORS', 'crossorigin', 'third-party cookie',
-                'nodebox-runtime', '.js.map', 'Source Map', '404'
-            ];
-
-             function shouldIgnoreError(message) {
-                if (!message) return false;
-                return ignoredErrors.some(pattern => message.includes(pattern));
-             }
-
-             const originalError = console.error;
-             window.addEventListener('error', (event) => {
-                if (shouldIgnoreError(event.message)) return;
-                safePostMessage({
-                    type: 'PREVIEW_ERROR',
-                    message: event.message || 'Unknown error',
-                    filename: event.filename,
-                    lineno: event.lineno
-                });
-             });
-
-             console.error = (...args) => {
-                const msg = args.join(' ');
-                if (!shouldIgnoreError(msg)) {
-                    originalError.apply(console, args);
-                    safePostMessage({
-                        type: 'PREVIEW_CONSOLE_ERROR',
-                        message: args.map(a => safeStringify(a)).join(' ')
-                    });
-                } else {
-                    originalError.apply(console, args);
-                }
-             };
-
-             // Vite/Bundler Error Overlay Detection via MutationObserver
-             let lastOverlayError = '';
-             const checkForErrorOverlay = () => {
-                 // Check for vite-error-overlay custom element
-                 const viteOverlay = document.querySelector('vite-error-overlay');
-                 if (viteOverlay) {
-                     const shadowRoot = viteOverlay.shadowRoot;
-                     if (shadowRoot) {
-                         const messageEl = shadowRoot.querySelector('.message-body') || shadowRoot.querySelector('.message');
-                         const errorText = messageEl ? messageEl.textContent : viteOverlay.textContent;
-                         if (errorText && errorText !== lastOverlayError && !shouldIgnoreError(errorText)) {
-                             lastOverlayError = errorText;
-                             safePostMessage({
-                                 type: 'PREVIEW_ERROR',
-                                 message: errorText.slice(0, 500),
-                                 source: 'vite-overlay'
-                             });
-                         }
-                     }
-                 }
-
-                 // Check for Sandpack error overlay (red background with error text)
-                 const sandpackError = document.querySelector('[class*="sp-error"]') ||
-                                       document.querySelector('[data-error]') ||
-                                       document.querySelector('.sp-error-message');
-                 if (sandpackError) {
-                     const errorText = sandpackError.textContent;
-                     if (errorText && errorText !== lastOverlayError && !shouldIgnoreError(errorText)) {
-                         lastOverlayError = errorText;
-                         safePostMessage({
-                             type: 'PREVIEW_ERROR',
-                             message: errorText.slice(0, 500),
-                             source: 'sandpack-overlay'
-                         });
-                     }
-                 }
-
-                 // Check for generic error divs (often have red styling)
-                 const errorDivs = document.querySelectorAll('[style*="background"][style*="red"], [class*="error-overlay"], [id*="error-overlay"]');
-                 errorDivs.forEach(div => {
-                     const errorText = div.textContent;
-                     if (errorText && errorText.length > 10 && errorText !== lastOverlayError && !shouldIgnoreError(errorText)) {
-                         lastOverlayError = errorText;
-                         safePostMessage({
-                             type: 'PREVIEW_ERROR',
-                             message: errorText.slice(0, 500),
-                             source: 'dom-overlay'
-                         });
-                     }
-                 });
-             };
-
-             // Run check immediately and set up observer
-             setTimeout(checkForErrorOverlay, 500);
-
-             const overlayObserver = new MutationObserver((mutations) => {
-                 for (const mutation of mutations) {
-                     if (mutation.addedNodes.length > 0) {
-                         setTimeout(checkForErrorOverlay, 100);
-                         break;
-                     }
-                 }
-             });
-             overlayObserver.observe(document.body || document.documentElement, {
-                 childList: true,
-                 subtree: true
-             });
-
-             // Also poll periodically as a backup (some overlays may not trigger mutations)
-             setInterval(checkForErrorOverlay, 3000);
-
-             // Context Menu
-             document.addEventListener('contextmenu', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                
-                const target = e.target;
-                const getComponentName = (el) => {
-                    if (!el) return null;
-                    if (el.getAttribute('data-component')) return el.getAttribute('data-component');
-                    const key = Object.keys(el).find(k => k.startsWith('__reactFiber'));
-                    if (key) {
-                        const fiber = el[key];
-                        if (fiber && fiber.type) {
-                             if (typeof fiber.type === 'string') return fiber.type;
-                             if (typeof fiber.type === 'function') return fiber.type.name;
-                        }
-                    }
-                    return getComponentName(el.parentElement);
-                };
-
-                const info = {
-                    type: 'PREVIEW_CONTEXT_MENU',
-                    x: e.clientX,
-                    y: e.clientY,
-                    tagName: target.tagName || '',
-                    src: (target.src || target.currentSrc || ''),
-                    text: (target.innerText || '').slice(0, 50),
-                    html: (target.outerHTML || '').slice(0, 500),
-                    componentName: getComponentName(target) || '',
-                    isImage: target.tagName === 'IMG' || !!(target.style && target.style.backgroundImage),
-                    isVideo: target.tagName === 'VIDEO',
-                };
-                safePostMessage(info);
-             });
-        }
-
-        // Highlight Logic (runs every injection to enable/disable)
-        if (window.__CLEANUP_HIGHLIGHTS) {
-            window.__CLEANUP_HIGHLIGHTS();
-            window.__CLEANUP_HIGHLIGHTS = null;
-        }
-
-` + `
-        const ENABLE_HIGHLIGHTS = ${enabled};
-` + `
-        if (ENABLE_HIGHLIGHTS) {
-            const style = document.createElement('style');
-            style.textContent = '.preview-highlight { outline: 2px solid #3b82f6 !important; box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.3) !important; cursor: crosshair !important; z-index: 99999 !important; }';
-            document.head.appendChild(style);
-
-            let currentHighlight = null;
-            const handleMouseOver = (e) => {
-                if (currentHighlight && currentHighlight !== e.target) {
-                    currentHighlight.classList.remove('preview-highlight');
-                }
-                currentHighlight = e.target;
-                if (currentHighlight !== document.body && currentHighlight !== document.documentElement) {
-                    currentHighlight.classList.add('preview-highlight');
-                }
-            };
-            const handleMouseOut = (e) => {
-                if (currentHighlight) {
-                    currentHighlight.classList.remove('preview-highlight');
-                    currentHighlight = null;
-                }
-            };
-
-            document.addEventListener('mouseover', handleMouseOver);
-            document.addEventListener('mouseout', handleMouseOut);
-
-            window.__CLEANUP_HIGHLIGHTS = () => {
-                document.removeEventListener('mouseover', handleMouseOver);
-                document.removeEventListener('mouseout', handleMouseOut);
-                if (style.parentNode) style.parentNode.removeChild(style);
-                const active = document.querySelector('.preview-highlight');
-                if (active) active.classList.remove('preview-highlight');
-            };
-
-            // TEXT EDITING FUNCTIONALITY
-            const EDITABLE_TAGS = ['H1','H2','H3','H4','H5','H6','P','SPAN','A','BUTTON','LABEL','LI','TD','TH'];
-            let currentlyEditing = null;
-            let originalText = '';
-
-            const handleTextClick = (e) => {
-                const target = e.target;
-
-                // Only edit text elements
-                if (!EDITABLE_TAGS.includes(target.tagName)) return;
-
-                // Skip if element contains complex children (images, SVGs, videos)
-                if (target.children.length > 0 && target.querySelector('img,svg,video')) return;
-
-                // Skip if already editing this element
-                if (currentlyEditing === target) return;
-
-                // Commit any previous edit first
-                if (currentlyEditing) {
-                    commitTextEdit(currentlyEditing);
-                }
-
-                e.preventDefault();
-                e.stopPropagation();
-
-                // Store original text
-                originalText = target.innerText;
-                currentlyEditing = target;
-
-                // Make editable with visual feedback
-                target.contentEditable = 'true';
-                target.style.outline = '2px solid #22c55e';
-                target.style.outlineOffset = '2px';
-                target.focus();
-
-                // Select all text for easy replacement
-                const range = document.createRange();
-                range.selectNodeContents(target);
-                const sel = window.getSelection();
-                sel.removeAllRanges();
-                sel.addRange(range);
-            };
-
-            const commitTextEdit = (element) => {
-                if (!element) return;
-
-                const newText = element.innerText.trim();
-                element.contentEditable = 'false';
-                element.style.outline = '';
-                element.style.outlineOffset = '';
-
-                // Only send if text actually changed and is not empty
-                if (newText !== originalText && newText.length > 0) {
-                    safePostMessage({
-                        type: 'PREVIEW_TEXT_EDIT',
-                        originalText: originalText,
-                        newText: newText,
-                        tagName: element.tagName
-                    });
-                }
-
-                currentlyEditing = null;
-                originalText = '';
-            };
-
-            // Event handlers for text editing
-            const handleTextBlur = (e) => {
-                if (currentlyEditing && e.target === currentlyEditing) {
-                    commitTextEdit(currentlyEditing);
-                }
-            };
-
-            const handleTextKeydown = (e) => {
-                if (e.key === 'Enter' && !e.shiftKey && currentlyEditing) {
-                    e.preventDefault();
-                    commitTextEdit(currentlyEditing);
-                }
-                if (e.key === 'Escape' && currentlyEditing) {
-                    // Cancel edit - restore original text
-                    currentlyEditing.innerText = originalText;
-                    commitTextEdit(currentlyEditing);
-                }
-            };
-
-            document.addEventListener('click', handleTextClick);
-            document.addEventListener('blur', handleTextBlur, true);
-            document.addEventListener('keydown', handleTextKeydown);
-
-            // Extend cleanup to include text editing handlers
-            const originalCleanup = window.__CLEANUP_HIGHLIGHTS;
-            window.__CLEANUP_HIGHLIGHTS = () => {
-                if (originalCleanup) originalCleanup();
-                document.removeEventListener('click', handleTextClick);
-                document.removeEventListener('blur', handleTextBlur, true);
-                document.removeEventListener('keydown', handleTextKeydown);
-                if (currentlyEditing) {
-                    currentlyEditing.contentEditable = 'false';
-                    currentlyEditing.style.outline = '';
-                    currentlyEditing.style.outlineOffset = '';
-                }
-            };
-        }
-    })();
-`;
-
-const PROJECT_IDEAS = [
-    "Create a web app game similar to Flappy Bird",
-    "Build a personal portfolio with a dark mode toggle",
-    "Design a task management dashboard with drag-and-drop",
-    "Develop a weather app using a public API",
-    "Create a recipe finder with ingredient filtering",
-    "Build a markdown editor with real-time preview",
-    "Design a landing page for a SaaS startup",
-    "Develop a simple e-commerce product gallery",
-    "Create a real-time chat application interface",
-    "Build a scientific calculator with history",
-    "Design a music player with playlist management",
-    "Create a blog platform with markdown support"
-];
+// PROJECT_IDEAS moved to ../lib/editor-utils.js
 
 const MAX_AUTO_LOOPS = 5; // Allow 5 consecutive auto-fixes before asking user
 
 // Bundler Error Listener - captures Sandpack build errors
-const BundlerErrorListener = ({
-    isStreaming,
-    autoLoopCount,
-    setAutoLoopCount,
-    triggerAutoFix,
-    setMessages,
-    autoFixStoppedRef,
-    autoLoopTimeoutRef
-}) => {
-    const { sandpack, listen } = useSandpack();
-    const lastBundlerErrorRef = useRef('');
-    const wasStreamingRef = useRef(false);
-    const shownPromptsRef = useRef(new Set());
-
-    // Log mount for debugging
-    useEffect(() => {
-        // console.log('[AutoFix] BundlerErrorListener mounted');
-
-        // Poll for errors as a backup mechanism
-        const pollInterval = setInterval(() => {
-            if (sandpack.error) {
-                // console.log('[AutoFix] Poll detected error:', sandpack.error);
-            }
-        }, 2000);
-
-        return () => {
-            // console.log('[AutoFix] BundlerErrorListener unmounted');
-            clearInterval(pollInterval);
-        };
-    }, [sandpack]);
-
-    // Listen to Sandpack messages for more comprehensive error detection
-    useEffect(() => {
-        const handleSandpackError = (errorMessage) => {
-            if (!errorMessage) return;
-            if (lastBundlerErrorRef.current === errorMessage) return;
-            if (autoFixStoppedRef.current || isStreaming) return;
-
-            // Show helpful message if at max loops
-            if (autoLoopCount >= MAX_AUTO_LOOPS) {
-                if (!shownPromptsRef.current.has(errorMessage)) {
-                    shownPromptsRef.current.add(errorMessage);
-                    setMessages(prev => [...prev, {
-                        role: 'assistant',
-                        content: `I've tried to fix this error several times but it's still occurring:\n\n**Error:** \`${errorMessage}\`\n\n**Would you like me to:**\n1. **Keep trying** - I'll make 5 more attempts to fix this\n2. **Rollback** - Use the "Rollback to here" button on a previous message to restore a working version, then try your request again with more details\n\nJust reply "keep trying" or use the rollback button above.`,
-                        isAutoFixPrompt: true,
-                        errorToFix: errorMessage
-                    }]);
-                }
-                return;
-            }
-
-            lastBundlerErrorRef.current = errorMessage;
-            console.log('[AutoFix] Triggering fix for:', errorMessage);
-
-            if (!autoLoopTimeoutRef.current) {
-                autoLoopTimeoutRef.current = setTimeout(() => {
-                    autoLoopTimeoutRef.current = null;
-                    if (autoFixStoppedRef.current) return;
-                    setAutoLoopCount(prev => prev + 1);
-                    triggerAutoFix(`Fix this build error: "${errorMessage}". Check for syntax errors like missing semicolons, brackets, or typos.`);
-                }, 2000);
-            }
-        };
-
-        // console.log('[AutoFix] Setting up Sandpack listener');
-        const unsubscribe = listen((msg) => {
-            // Catch compile/transform errors from the bundler
-            if (msg.type === 'action' && msg.action === 'show-error') {
-                handleSandpackError(msg.message || msg.title || 'Unknown build error');
-            }
-
-            // Catch console errors
-            if (msg.type === 'console' && msg.log?.some(l => l.method === 'error')) {
-                const errorLog = msg.log.find(l => l.method === 'error');
-                if (errorLog?.data?.[0]) {
-                    const errorText = String(errorLog.data[0]);
-                    // Skip React DevTools and other noise
-                    if (!errorText.includes('DevTools') && !errorText.includes('ResizeObserver')) {
-                        handleSandpackError(errorText.substring(0, 500));
-                    }
-                }
-            }
-
-            // Catch bundler state errors
-            if (msg.type === 'state' && msg.state?.bundlerState?.errorMessage) {
-                handleSandpackError(msg.state.bundlerState.errorMessage);
-            }
-
-            // Catch compile errors
-            if (msg.type === 'compile-error' || msg.type === 'transform-error') {
-                handleSandpackError(msg.message || msg.error || 'Compilation error');
-            }
-        });
-        return () => unsubscribe();
-    }, [listen, isStreaming, autoLoopCount, autoFixStoppedRef, setAutoLoopCount, triggerAutoFix, setMessages, autoLoopTimeoutRef]);
-
-    // Reset the last error when streaming completes so same error can re-trigger
-    useEffect(() => {
-        if (wasStreamingRef.current && !isStreaming) {
-            // Streaming just finished - reset so errors can be re-detected
-            lastBundlerErrorRef.current = '';
-            shownPromptsRef.current.clear();
-            console.log('[AutoFix] Streaming finished, reset error detection');
-        }
-        wasStreamingRef.current = isStreaming;
-    }, [isStreaming]);
-
-    useEffect(() => {
-        // Check for bundler errors - status can be 'idle' with error, or explicit error state
-        const hasError = sandpack.error && (sandpack.status === 'idle' || sandpack.status === 'error' || sandpack.status === 'running');
-
-        if (hasError) {
-            const errorMessage = sandpack.error.message || String(sandpack.error);
-
-            // Avoid duplicate errors within same cycle
-            if (lastBundlerErrorRef.current === errorMessage) return;
-            lastBundlerErrorRef.current = errorMessage;
-
-            // Don't auto-fix if stopped or streaming
-            if (autoFixStoppedRef.current || isStreaming) return;
-
-            // Don't trigger if already at max loops - show helpful message instead
-            if (autoLoopCount >= MAX_AUTO_LOOPS) {
-                // Only show the message once per error (use ref to avoid stale closure)
-                if (!shownPromptsRef.current.has(errorMessage)) {
-                    shownPromptsRef.current.add(errorMessage);
-                    setMessages(prev => [...prev, {
-                        role: 'assistant',
-                        content: `I've tried to fix this error several times but it's still occurring:\n\n**Error:** \`${errorMessage}\`\n\n**Would you like me to:**\n1. **Keep trying** - I'll make 5 more attempts to fix this\n2. **Rollback** - Use the "Rollback to here" button on a previous message to restore a working version, then try your request again with more details\n\nJust reply "keep trying" or use the rollback button above.`,
-                        isAutoFixPrompt: true,
-                        errorToFix: errorMessage
-                    }]);
-                }
-                return;
-            }
-
-            // Schedule auto-fix for bundler error
-            if (!autoLoopTimeoutRef.current) {
-                console.log('[AutoFix] Bundler error detected:', errorMessage);
-                autoLoopTimeoutRef.current = setTimeout(() => {
-                    autoLoopTimeoutRef.current = null;
-                    if (autoFixStoppedRef.current) return;
-
-                    setAutoLoopCount(prev => prev + 1);
-                    const errorMsg = `Fix this bundler/build error: "${errorMessage}". This is likely a syntax error (missing semicolon, bracket, etc.) or incorrect code.`;
-                    triggerAutoFix(errorMsg);
-                }, 2000); // 2s delay for error to stabilize
-            }
-        }
-    }, [sandpack.status, sandpack.error, isStreaming, autoLoopCount, autoFixStoppedRef, setAutoLoopCount, triggerAutoFix, setMessages, autoLoopTimeoutRef]);
-
-    return null;
-};
+// BundlerErrorListener moved to ../components/BundlerErrorListener.jsx
 
 export function Editor() {
     const { id } = useParams();
@@ -545,14 +37,13 @@ export function Editor() {
     const { session } = useAuth();
 
     const [status, setStatus] = useState('READY'); // READY, DEPLOYING, LIVE
-    const [deployUrl, setDeployUrl] = useState('');
+    //const [deployUrl, setDeployUrl] = useState('');
     const [isDeployModalOpen, setIsDeployModalOpen] = useState(false);
     const [isDatabaseModalOpen, setIsDatabaseModalOpen] = useState(false);
     const [previewMode, setPreviewMode] = useState('desktop'); // desktop, tablet, mobile
     const [tabletLandscape, setTabletLandscape] = useState(false); // tablet orientation
     const [viewportOverlay, setViewportOverlay] = useState({ show: false, text: '' });
     const overlayTimeoutRef = useRef(null);
-
 
 
     // File State
@@ -668,129 +159,12 @@ export function Editor() {
     // =============================================================================
     // TWO-PHASE GENERATION: Smart Detection - Plan vs Direct Implementation
     // =============================================================================
-    const shouldUsePlanning = (message, existingFiles) => {
-        const msgLower = message.toLowerCase();
-
-        // SKIP PLANNING - Direct implementation keywords (corrections, tweaks, small changes)
-        const directImplementKeywords = [
-            'fix', 'fixed', 'fixing',
-            'change', 'update', 'modify', 'tweak', 'adjust',
-            'remove', 'delete', 'hide',
-            'add a', 'add the', 'add an', // small additions
-            'move', 'swap', 'replace',
-            'rename', 'typo', 'spelling',
-            'color', 'font', 'size', 'spacing', 'padding', 'margin',
-            'bug', 'issue', 'broken', 'not working', "doesn't work", "won't",
-            'error', 'wrong', 'incorrect',
-            'center', 'align', 'position',
-            'bigger', 'smaller', 'wider', 'narrower',
-            'show', 'display', 'visible',
-            'style', 'css',
-            'instead', 'rather',
-            'make it', 'make the',
-            'can you', 'could you', 'please',
-            'actually', 'wait', 'never mind', 'scratch that'
-        ];
-
-        // USE PLANNING - Big project keywords
-        const planningKeywords = [
-            'build me', 'create a', 'make a', 'design a',
-            'build a', 'develop a', 'implement a',
-            'website', 'web app', 'application', 'app',
-            'from scratch', 'new project', 'start fresh',
-            'complete', 'full', 'entire', 'whole',
-            'landing page', 'dashboard', 'portfolio',
-            'e-commerce', 'ecommerce', 'store', 'shop',
-            'game', 'todo app', 'blog',
-            'multi-page', 'multiple pages',
-            'with sections', 'including'
-        ];
-
-        // Check for direct implementation signals
-        let directScore = 0;
-        directImplementKeywords.forEach(kw => {
-            if (msgLower.includes(kw)) directScore += 1;
-        });
-
-        // Check for planning signals
-        let planningScore = 0;
-        planningKeywords.forEach(kw => {
-            if (msgLower.includes(kw)) planningScore += 2;
-        });
-
-        // If there are existing files with meaningful content, likely a modification
-        const hasSubstantialProject = existingFiles.some(f =>
-            f.path.includes('App.jsx') || f.path.includes('index.css')
-        ) && existingFiles.some(f => f.content && f.content.length > 500);
-
-        if (hasSubstantialProject) {
-            // Project already exists - bias toward direct implementation
-            directScore += 3;
-        }
-
-        // Message length heuristic - short messages are usually corrections
-        if (message.length < 50) {
-            directScore += 2;
-        } else if (message.length > 200) {
-            planningScore += 1;
-        }
-
-        // Question marks often indicate questions, not requests for new work
-        if (message.includes('?') && message.split('?').length > 2) {
-            directScore += 1;
-        }
-
-
-        // Only use planning if planning signals significantly outweigh direct signals
-        return planningScore > directScore + 2;
-    };
+    // shouldUsePlanning moved to ../lib/planning-utils.js
 
     // =============================================================================
     // TWO-PHASE GENERATION: Plan Parsing Helper
     // =============================================================================
-    const parsePlanContent = (content) => {
-        const planMatch = content.match(/\[PLAN\]([\s\S]*?)\[\/PLAN\]/);
-        if (!planMatch) return null;
-
-        const planText = planMatch[1].trim();
-
-        // Extract file structure
-        const filesSection = planText.match(/## File Structure([\s\S]*?)(?=##|$)/);
-        const files = [];
-        if (filesSection) {
-            const fileLines = filesSection[1].match(/- ([^\n]+)/g) || [];
-            fileLines.forEach(line => {
-                const match = line.match(/- (\/[^\s-]+)\s*-?\s*(.*)/);
-                if (match) {
-                    files.push({ path: match[1].trim(), description: match[2]?.trim() || '' });
-                }
-            });
-        }
-
-        // Extract design decisions
-        const decisionsSection = planText.match(/## Design Decisions([\s\S]*?)(?=##|$)/);
-        const decisions = {};
-        if (decisionsSection) {
-            const colorMatch = decisionsSection[1].match(/\*\*Color Palette\*\*:?\s*([^\n]+)/);
-            const fontMatch = decisionsSection[1].match(/\*\*Typography\*\*:?\s*([^\n]+)/);
-            const layoutMatch = decisionsSection[1].match(/\*\*Layout Approach\*\*:?\s*([^\n]+)/);
-            if (colorMatch) decisions.colors = colorMatch[1].trim();
-            if (fontMatch) decisions.typography = fontMatch[1].trim();
-            if (layoutMatch) decisions.layout = layoutMatch[1].trim();
-        }
-
-        // Extract overview
-        const overviewSection = planText.match(/## Project Overview([\s\S]*?)(?=##|$)/);
-        const overview = overviewSection ? overviewSection[1].trim() : '';
-
-        return {
-            files,
-            decisions,
-            overview,
-            rawPlan: planText,
-            fileCount: files.length
-        };
-    };
+    // parsePlanContent moved to ../lib/planning-utils.js
 
     // =============================================================================
     // API FIRST STRATEGY: Package Documentation Lookup
@@ -843,14 +217,28 @@ export function Editor() {
             error: docs.error
         })}]`;
 
-        // Create a continuation message with the docs injected
-        const continuationMessage = `Here is the documentation for ${docs.packageName}:\n\n${toolResultMarker}\n\nPlease continue implementing the requested feature using this package documentation.`;
+        // Send result as a specific tool output message
+        // Role: 'system' with type: 'tool_output' so frontend can render it specially
+        const toolOutputMessage = `${toolResultMarker}`;
 
-        // Send continuation request with docs context
-        // Use hidden: true so it doesn't clutter the chat
+        // Then trigger continuation
+        const continuationMessage = `I have reviewed the documentation for ${docs.packageName}. Proceeding with implementation.`;
+
+        // 1. Send the Tool Result (will be rendered as Collapsible Details)
+        // We send this as a "system" role but with special type
+        await handleSend(toolOutputMessage, {
+            ...options,
+            role: 'system',
+            type: 'tool_output', // Custom type for renderer
+            hidden: false, // Explicitly show it
+            forceGenerate: false // Don't generate from this, just log it
+        });
+
+        // 2. Send the Continuation Trigger (The actual instruction to the AI)
+        // This one triggers the generation
         await handleSend(continuationMessage, {
             ...options,
-            hidden: true,
+            hidden: true, // Hide this prompt trigger
             forceGenerate: true,
             isToolContinuation: true
         });
@@ -1012,35 +400,6 @@ export function Editor() {
     const handleDeploy = () => {
         setIsDeployModalOpen(true);
     };
-
-    const handleRepair = async () => {
-        const confirmRepair = window.confirm("This will reset your App.jsx to a default state to fix the blank preview. Continue?");
-        if (!confirmRepair) return;
-
-        const defaultApp = `import React from 'react';
-export default function App() {
-  return (
-    <div className="p-10 text-center">
-      <h1 className="text-3xl font-bold text-green-500">Project Repaired</h1>
-      <p className="mt-4 text-gray-400">The preview should now be visible. You can start asking the agent to build again.</p>
-    </div>
-  );
-}`;
-        // Update local state
-        updateFile('/src/App.jsx', defaultApp);
-
-        // Save to DB
-        try {
-            await supabase.from('project_files').upsert({
-                project_id: id,
-                path: '/src/App.jsx',
-                content: defaultApp,
-                version: 1
-            }, { onConflict: 'project_id, path, version' });
-            setMessages(prev => [...prev, { role: 'system', content: 'Project files repaired. Preview should be restored.' }]);
-        } catch (e) { console.error(e); }
-    };
-
 
 
     const handleStop = () => {
@@ -1219,7 +578,8 @@ export default function App() {
     // Helper for Auto-Loop
     // Helper for Auto-Loop
     const triggerAutoFix = (text) => {
-        handleSend(text, { type: 'auto_fix' });
+        // Use shimmer for discrete UI
+        handleSend(text, { shimmer: true, isAutoFix: true });
     };
 
     const handleTargetElement = () => {
@@ -1364,9 +724,9 @@ export default function App() {
         // Build user message with optional image
         const isAutoFix = options?.type === 'auto_fix';
         const isSilentContinuation = options?.isContinuation === true;
-        const isHidden = options?.isHidden === true;
+        const isHidden = options?.hidden === true; // FIX: Ensure this option is picked up
         const userMsg = {
-            role: 'user',
+            role: options.role || 'user', // FIX: Allow role override
             content: textToSend,
             snapshot: JSON.parse(JSON.stringify(files)), // Deep copy current files as snapshot
             ...(attachedImage && { image: attachedImage.base64 }),
@@ -1575,7 +935,7 @@ export default function App() {
                     // Remove complete tool use blocks from display (API First Strategy)
                     // Use lazy matching with .*? to handle JSON content with nested brackets
                     newContent = newContent.replace(/\[TOOL_USE:lookup_package_docs:\{.*?\}\]/g, '');
-                    newContent = newContent.replace(/\[TOOL_RESULT:lookup_package_docs:\{[\s\S]*?\}\]/g, '');
+                    newContent = newContent.replace(/\[TOOL_RESULT:[a-zA-Z0-9_]+:\{[\s\S]*?\}\]/g, '');
                     // Fallback for other tool markers (simple pattern)
                     newContent = newContent.replace(/\[TOOL_USE:[a-zA-Z0-9_]+:[^\]]*\]/g, '');
                     // Remove [Final non-technical summary] tag
@@ -1619,7 +979,7 @@ export default function App() {
                 const newToolCheck = buffer.slice(processedToolIndex);
                 // Regex for [TOOL_USE:name:{json}] - captures tool name and JSON input
                 // Note: This expects simple JSON objects without nested braces in string values
-                const toolRegex = /\[TOOL_USE:([a-zA-Z0-9_]+):(\{[^}]*\})\]/g;
+                const toolRegex = /\[TOOL_USE:([a-zA-Z0-9_]+):\s*(\{[\s\S]*?\})\]/g;
                 let toolMatch;
                 let lastToolMatchEnd = 0;
 
@@ -2437,6 +1797,13 @@ export default function App() {
     };
 
     const updateFile = (path, content, type = 'FILE') => {
+        // Sanitize content: Remove markdown code block delimiters if present
+        // This handles cases where the AI wraps the code in ```jsx ... ```
+        let sanitizedContent = content;
+        if (sanitizedContent.startsWith('```')) {
+            sanitizedContent = sanitizedContent.replace(/^```[a-zA-Z0-9]*\s*\n?/, '').replace(/\n?\s*```$/, '');
+        }
+
         setFiles(prev => {
             const idx = prev.findIndex(f => f.path === path);
             const isNewFile = idx < 0;
@@ -2446,14 +1813,14 @@ export default function App() {
 
             if (idx >= 0) {
                 const newFiles = [...prev];
-                let finalContent = content;
+                let finalContent = sanitizedContent;
                 if (type === 'UPDATE') {
-                    finalContent = applyPatch(newFiles[idx].content, content, path);
+                    finalContent = applyPatch(newFiles[idx].content, sanitizedContent, path);
                 }
                 newFiles[idx] = { ...newFiles[idx], content: finalContent };
                 return newFiles;
             } else {
-                return [...prev, { path, content, version: 1 }];
+                return [...prev, { path, content: sanitizedContent, version: 1 }];
             }
         });
     };
@@ -2573,7 +1940,7 @@ export default function App() {
                     .filter(l => l.trim().length > 0)
                     .map(l => {
                         const line = l.trim();
-                        const checkboxMatch = line.match(/^-\s*\[([ x])\]\s*(.+)/i);
+                        const checkboxMatch = line.match(/^(?:-|\d+\.|)\s*\[([ x])\]\s*(.+)/i);
                         if (checkboxMatch) {
                             return {
                                 completed: checkboxMatch[1].toLowerCase() === 'x',
@@ -4486,6 +3853,10 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                                                     setMessages={setMessages}
                                                     autoFixStoppedRef={autoFixStoppedRef}
                                                     autoLoopTimeoutRef={autoLoopTimeoutRef}
+                                                    onBundlerStart={() => {
+                                                        // Reset parent error tracking when bundler runs
+                                                        lastErrorRef.current = null;
+                                                    }}
                                                 />
                                                 <SandpackLayout style={{
                                                     flex: previewMode === 'desktop' ? 1 : 'none',
@@ -4785,6 +4156,42 @@ ReactDOM.createRoot(document.getElementById('root')).render(
                                     }}>
                                         <AlertCircle size={14} />
                                         <span>{msg.content}</span>
+                                    </div>
+                                );
+                            }
+
+                            // Render Hidden messages as null (prevents leaks)
+                            if (msg.hidden) return null;
+
+                            // Special rendering for Tool Outputs (e.g. Package Docs)
+                            if (msg.type === 'tool_output' || (msg.content && msg.content.includes('[TOOL_RESULT:'))) {
+                                // Extract tool data if possible
+                                let summary = "Tool Output";
+                                let content = msg.content;
+
+                                // Try to parse package name for better summary
+                                try {
+                                    const match = msg.content.match(/\[TOOL_RESULT:([a-zA-Z0-9_]+):(\{.*\})\]/);
+                                    if (match) {
+                                        const toolName = match[1];
+                                        const data = JSON.parse(match[2]);
+                                        if (toolName === 'lookup_package_docs') {
+                                            summary = `Analyzed Package: ${data.packageName}@${data.version || 'latest'}`;
+                                            content = `**Description:** ${data.description}\n\n**Readme Snippet:**\n${data.readme}`;
+                                        }
+                                    }
+                                } catch (e) {
+                                    // Fallback to raw content
+                                }
+
+                                return (
+                                    <div key={idx} style={{ alignSelf: 'center', width: '90%', marginBottom: '1rem' }}>
+                                        <CollapsibleCodeBlock
+                                            code={content}
+                                            language="json"
+                                            title={summary}
+                                            collapsed={true} // Default to collapsed
+                                        />
                                     </div>
                                 );
                             }
